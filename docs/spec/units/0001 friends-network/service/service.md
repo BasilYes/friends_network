@@ -47,6 +47,8 @@ Every generated config starts with **deny-all inbound except ICMP from hosts in 
 
 ## Dependencies
 
+Every external counterpart — `nebula-cert` argv contract, `nebula` runtime and reload, OS file modes, outbound traffic list, version matrix — is specified in [integrations.md](integrations.md). That file is the contract for anything this unit drives but does not own.
+
 - Upstream: `nebula`, `nebula-cert` binaries — required, version pinned.
 - Upstream: our own CA private key holder — required for any signing operation; the failure mode when it is unavailable must be explicit ("cannot enroll", not "enrolled without a certificate").
 - Upstream: our own lighthouses (`TBD(owner)` count and hosting) — a network with no reachable lighthouse cannot form, so their availability is a hard dependency, not an optimisation. Each lighthouse holds a static global IP, as Nebula requires.

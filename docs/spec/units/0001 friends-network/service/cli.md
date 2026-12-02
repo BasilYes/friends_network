@@ -2,7 +2,7 @@
 
 The complete command surface of `fnet`. Every command below is local to the machine it runs on: `fnet` never administers another host, and the only network traffic any of these commands produce is the enrollment and bootstrap exchanges described in [api.md](api.md).
 
-Related: [service unit](service.md) · [database](../database/database.md) · processes [network-bootstrap](../../../processes/network-bootstrap/network-bootstrap.md), [enrollment](../../../processes/enrollment/enrollment.md), [policy-change](../../../processes/policy-change/policy-change.md)
+Related: [service unit](service.md) · [database](../database/database.md) · [integrations](integrations.md) · processes [network-bootstrap](../../../processes/network-bootstrap/network-bootstrap.md), [enrollment](../../../processes/enrollment/enrollment.md), [policy-change](../../../processes/policy-change/policy-change.md)
 
 ## Contents
 
