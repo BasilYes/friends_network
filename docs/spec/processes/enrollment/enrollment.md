@@ -13,7 +13,7 @@ Getting one new device onto one person's network, where the CA key stays on that
 1. **Owner issues an invite.** Picks the invitee, the groups the device may hold, optionally a device name and overlay IP. Generates an invite token bound to those choices. Output is a single shareable artifact: lighthouse IP, lighthouse port, invite token, **and the CA certificate fingerprint** — without which the device cannot tell the real CA from one presented by a compromised relay.
 2. **Friend starts enrollment on the new device.** Pastes the artifact. The device generates its keypair locally — the private key never leaves the device, not even to the owner.
 3. **Device submits its public key** to the lighthouse's single public listener, using the enrollment method, authenticated by the invite token. No certificate exists yet, so this request is unauthenticated by design and gated only by the token.
-4. **Lighthouse relays the request** to the owner's service **over the Nebula overlay**: the owner's host is itself a member host of that network, so the lighthouse reaches it without any inbound port on the owner's router or PC. `TBD(owner)`: what the lighthouse does with a request while the owner's host is off the overlay.
+4. **Lighthouse relays the request** to the owner's service **over the Nebula overlay**: the owner's host is itself a member host of that network, so the lighthouse reaches it without any inbound port on the owner's router or PC. If the owner's host is not on the overlay, the relay fails immediately — nothing is queued (decided 2026-12-01, see failure modes).
 5. **Owner's service signs.** Validates the token again, assigns overlay IP and groups from the invitation, signs the host certificate with the CA key, keeps an audit record. If the owner's host is not on the overlay, this step cannot happen and the request fails immediately — nothing is queued.
 6. **Certificate returns** to the device through the same relay path.
 7. **Device writes its config** (CA trust bundle, host cert, key, lighthouse list) and brings the tunnel up.
@@ -106,6 +106,6 @@ Two methods, different directions: `friend fnet` → `lighthouse fnet` over the 
 
 ## Open decisions
 
-- `TBD(owner)` Invite token format: what is signed, what it carries, how it is verified.
-- `TBD(owner)` What the lighthouse is allowed to know and store — it must not be able to mint a certificate on its own.
-- `TBD(owner)` Invite channel: one copyable blob, file, or QR.
+- `TBD(owner)` Invite token encoding and signing — one entry, held in `docs/constitution.md`, not restated here.
+- **Decided 2026-12-01:** the lighthouse relays and nothing more. It holds no invite table, validates no token, and cannot mint a certificate; it never sees `ca.key`.
+- **Decided 2026-12-01:** one copyable blob is the delivery channel; QR and link forms are future work.

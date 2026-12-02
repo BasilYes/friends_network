@@ -44,6 +44,6 @@ The default is deliberately minimal: ICMP works, so `ping` proves the tunnel; no
 ## Open questions
 
 - **Decided 2026-12-01:** deny-by-default with ICMP allowed from hosts in the same network.
-- `TBD(owner)` Whether ICMPv6 is included or ICMP means IPv4 only.
+- `TBD(owner)` Whether ICMP means IPv4 only or also ICMPv6 — canonical entry in `docs/constitution.md`.
 - `TBD(owner)` Whether rules may specify a source host name, or only a group.
 - `TBD(owner)` Whether `policy list` shows only local rules or also a reconciled view of what the running config actually enforces.

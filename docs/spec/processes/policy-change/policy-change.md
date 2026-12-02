@@ -81,6 +81,6 @@ None. This process is entirely local to `owner fnet`: it edits the policy store,
 
 ## Open decisions
 
-- `TBD(owner)` Whether ICMP covers IPv4 only or also ICMPv6.
+- `TBD(owner)` ICMP scope — canonical entry in `docs/constitution.md`.
 - `TBD(owner)` Whether a rule may name a source host rather than a group.
 - `TBD(owner)` Port ranges: one row per port, or a range column.

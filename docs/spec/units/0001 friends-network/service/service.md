@@ -7,7 +7,7 @@ Orchestrates Nebula networks for a closed group: enrolls a new device into one o
 ## Distribution
 
 - Artefact: `TBD(owner)` — single binary, container, or package per platform.
-- Runtime: `TBD(owner)` — depends on the implementation language decision.
+- Runtime: Rust, one static binary per platform. `nebula` and `nebula-cert` are invoked as subprocesses, never reimplemented.
 - Exposed ports and protocols: `4243/tcp` HTTPS for the public listener; `4242/udp` for Nebula itself. Nothing else inbound.
 - Configuration surface: declarative desired state per network plus a CLI. Command surface: [cli.md](cli.md).
 - Resource expectation: small; this is a control-plane tool, not a data path component.
@@ -66,9 +66,7 @@ Every external counterpart — `nebula-cert` argv contract, `nebula` runtime and
 ## Open decisions
 
 - **Decided 2026-12-01:** self-hosted CA and lighthouses. No third-party API in the trust path.
+- **Decided 2026-12-01:** each person runs the tool for his own network and holds his own CA key; no instance holds another person's key.
 - **Decided 2026-12-01:** one CA per network, one network per person. This unit must be able to hold membership in several networks whose CAs it does not control, and must never require another person's CA private key.
-- `TBD(owner)` CA key custody and signing location: each owner signs on his own machine, or one instance holds every CA key.
-- `TBD(owner)` Enrollment transport between two owners, given there is no central service to mediate.
-- `TBD(owner)` Central orchestrator with device agents, versus a local tool each person runs.
-- `TBD(owner)` Language and runtime.
-- `TBD(owner)` How a friend proves who they are when enrolling a device (invite code, SSO, manual approval by the owner).
+- **Decided 2026-12-01:** enrollment travels device → lighthouse (public listener) → owner fnet (overlay), and fails fast if the owner's host is off the overlay.
+- `TBD(owner)` Whether the friend may choose the device name, or the owner fixes it in the invite.

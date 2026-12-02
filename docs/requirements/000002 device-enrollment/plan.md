@@ -45,5 +45,5 @@ Owner-only feature until a friend uses it; the first real enrollment is the mome
 ## Open decisions
 
 - `TBD(owner)` TLS material for the lighthouse listener: self-signed generated at first start, or a static keypair in config.
-- `TBD(owner)` Token format details: random 256-bit hex, or base32 for copy-paste friendliness.
+- `TBD(owner)` Invite token encoding — see the canonical entry in `docs/constitution.md`.
 - `TBD(owner)` Whether the friend may choose the device name, or the owner fixes it in the invite.

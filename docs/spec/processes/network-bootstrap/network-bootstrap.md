@@ -122,5 +122,5 @@ All four are calls from `owner fnet` to `lighthouse fnet` on the public listener
 - **Decided 2026-12-01:** one public listener on the lighthouse, with distinct methods per purpose — no second port. It stays open, because friend enrollment is unauthenticated inbound by definition.
 - **Decided 2026-12-01:** the lighthouse has a static global IP, as Nebula requires of a lighthouse; the bootstrap flow may rely on that address being stable.
 - **Decided 2026-12-01:** the two token types get distinct names — `bootstrap-token` (lighthouse identity, short-lived) and `invite` (a friend's permission to enrol).
-- `TBD(owner)` How the PC reaches the lighthouse at step 9: direct dial to the public endpoint, or the lighthouse polls the PC.
-- `TBD(owner)` Whether the owner hand-carries the three values, or they move as one copyable blob.
+- **Decided 2026-12-01:** the PC dials the lighthouse directly at its public endpoint. The lighthouse never dials back, because it cannot reach a machine that is not yet on the overlay.
+- **Decided 2026-12-01:** the owner hand-carries the three values. That manual step is the trust anchor for the first certificate and is never automated.

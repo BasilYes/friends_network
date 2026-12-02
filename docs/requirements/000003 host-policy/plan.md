@@ -44,6 +44,6 @@ Local to one host; opening a port is reversible with one command. The only irrev
 
 ## Open decisions
 
-- `TBD(owner)` Whether ICMP means IPv4 only or also ICMPv6.
+- `TBD(owner)` ICMP scope — see the canonical entry in `docs/constitution.md`.
 - `TBD(owner)` Whether a rule may name a source host instead of a group.
 - `TBD(owner)` Port ranges: one row per port, or a range column.

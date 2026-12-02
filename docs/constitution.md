@@ -45,6 +45,8 @@ It is **not** a VPN product for strangers, not a hosted service, and not a repla
 
 - **2026-12-01 — Self-hosted PKI and lighthouses.** No managed Nebula service. Consequences that follow: the CA private key is ours to protect, certificate rotation is our code, lighthouse availability is our uptime problem, and there is no per-host recurring cost.
 - **2026-12-01 — One CA per network, one network per person.** Each friend owns his own network and his own CA; there is no shared trust root and no group-based separation between people. A device therefore holds one host certificate per network it joins, each signed by a different person's CA. Consequence: trust is distributed by design, so no single instance may hold another person's CA key.
+- **2026-12-02 — Rust, SeaORM/SQLite, Nebula as a subprocess.** Recorded in Engineering standards; the implementation language and the per-person tool model are settled, not open.
+- **2026-12-02 — The policy editor ships in the MVP**, local to each host. Deny-by-default with no way to open a port would be unusable.
 
 ## Recommendations
 
@@ -54,10 +56,14 @@ It is **not** a VPN product for strangers, not a hosted service, and not a repla
 
 ## Open decisions
 
-- `TBD(owner)` Implementation language and runtime.
-- `TBD(owner)` Where the orchestrator runs: a single admin host, or an agent on every device.
-- **Decided 2026-12-01:** self-hosted. The project owns its CA and runs its own lighthouses; no managed Nebula service, no third-party certificate issuance.
-- `TBD(owner)` CA key custody and signing location: each owner signs on his own machine, or one instance holds every CA key.
-- `TBD(owner)` Enrollment transport between two owners, given there is no central service to mediate.
+These are the questions still unanswered. Everything else raised during clarification is either decided in the decisions log above or recorded in a requirement.
+
 - `TBD(owner)` Supported device platforms for friends (Linux, Windows, macOS, iOS, Android).
-- `TBD(owner)` Whether the MVP ships a policy editor, or defaults every host to deny-all inbound until the next requirement.
+- `TBD(owner)` Whether ICMP means IPv4 only or also ICMPv6.
+- `TBD(owner)` Invite token encoding and what, if anything, signs it.
+- `TBD(owner)` Whether the friend may choose the device name, or the owner fixes it in the invite.
+- `TBD(owner)` Bootstrap token lifetime for the lighthouse.
+- `TBD(owner)` Overlay IP allocation: fixed per invite, or first-free from a pool.
+- `TBD(owner)` TLS material for the lighthouse listener: self-signed at first start, or a static keypair in config.
+- `TBD(owner)` Number of lighthouses per network, and where they are hosted.
+- `TBD(owner)` Whether `status` probes lighthouse reachability or only reads local state.
