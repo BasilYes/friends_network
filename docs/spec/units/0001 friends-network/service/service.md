@@ -9,14 +9,18 @@ Orchestrates Nebula networks for a closed group: enrolls a new device into one o
 - Artefact: `TBD(owner)` — single binary, container, or package per platform.
 - Runtime: `TBD(owner)` — depends on the implementation language decision.
 - Exposed ports and protocols: `4243/tcp` HTTPS for the public listener; `4242/udp` for Nebula itself. Nothing else inbound.
-- Configuration surface: `TBD(owner)` — expected to be a declarative desired-state file per network.
+- Configuration surface: declarative desired state per network plus a CLI. Command surface: [cli.md](cli.md).
 - Resource expectation: small; this is a control-plane tool, not a data path component.
 
 ## API
 
 The wire contract is `api.md` in this folder: six methods, their credentials, request and response fields, and a closed set of twelve error codes. This section is the reasoning; `api.md` is the contract. When they disagree, `api.md` wins and this section is the bug.
 
-**Transport.** One listener, HTTPS, default port 4243, path prefix `/v1`. Nothing else is exposed. The client always verifies the server's TLS SPKI digest; during bootstrap the digest is not yet known, so identity is proven by a signature over a nonce instead (see below). No endpoint authenticates callers with a client certificate — the friend's device has no certificate yet, which is the entire point.
+**Transport.** One listener, HTTPS, default port 4243, path prefix `/v1`. Nothing else is exposed.
+
+The client always verifies the server's TLS SPKI digest; during bootstrap the digest is not yet known, so identity is proven by a signature over a nonce instead (see below). No endpoint authenticates callers with a client certificate — the friend's device has no certificate yet, which is the entire point.
+
+The operator-facing surface is `cli.md`; the wire surface is `api.md`. They are separate documents on purpose: one describes what a person types, the other what a client sends.
 
 | Operation | Method and path | Caller | Credential |
 |---|---|---|---|
