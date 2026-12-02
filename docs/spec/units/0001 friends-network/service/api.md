@@ -30,6 +30,8 @@ The control service exposes exactly one public listener on the lighthouse. This 
 
 ## GET /v1/health
 
+**Used by:** [network-bootstrap](../../../processes/network-bootstrap/network-bootstrap.md) — called once after the lighthouse starts, to tell `degraded` (no identity yet) apart from `ok`.
+
 Liveness and version. Must not reveal network membership, certificate details, or whether an owner host is online.
 
 **Query parameters**
@@ -48,6 +50,8 @@ Liveness and version. Must not reveal network membership, certificate details, o
 | `uptimeSeconds` | integer ≥ 0 | no | Process uptime. |
 
 ## GET /v1/identity?network=NAME
+
+**Used by:** [network-bootstrap](../../../processes/network-bootstrap/network-bootstrap.md) — step 8, first half of the identity proof.
 
 First step of bootstrap. Returns the lighthouse public key, its TLS digest, its static address, and a single-use nonce.
 
@@ -73,6 +77,8 @@ First step of bootstrap. Returns the lighthouse public key, its TLS digest, its 
 
 ## POST /v1/bootstrap-proof
 
+**Used by:** [network-bootstrap](../../../processes/network-bootstrap/network-bootstrap.md) — step 8, second half of the identity proof.
+
 Second step: the lighthouse signs the nonce, proving it holds the private key for the public key in the bootstrap token.
 
 **Request body**
@@ -93,6 +99,8 @@ The caller verifies the signature itself. Invalid means the endpoint is not the 
 **Errors:** `400 invalid_request`, `410` nonce expired or already used, `429 rate_limited`.
 
 ## POST /v1/bootstrap-certificate
+
+**Used by:** [network-bootstrap](../../../processes/network-bootstrap/network-bootstrap.md) — step 9, after the identity proof succeeds.
 
 Third step: deliver the lighthouse certificate, sealed so only the holder of the token's private key can open it.
 
@@ -127,6 +135,8 @@ Third step: deliver the lighthouse certificate, sealed so only the holder of the
 
 ## POST /v1/enroll
 
+**Used by:** [enrollment](../../../processes/enrollment/enrollment.md) — step 3, the only request a friend's device makes.
+
 Redeem an invite. Synchronous: the certificate, an error, or `503 owner_offline`. There is no queue, no polling endpoint, and no way to submit a request for later.
 
 **Request body**
@@ -156,6 +166,8 @@ Unknown fields are rejected (`400 invalid_request`) rather than ignored, so a cl
 **Errors:** `400 invalid_request`, `401 invalid_token`, `409` already enrolled or `ip_conflict`, `410 invite_expired` / `invite_used`, `426 unsupported_version`, `503 owner_offline`, `429 rate_limited`.
 
 ## POST /v1/relay/sign
+
+**Used by:** [enrollment](../../../processes/enrollment/enrollment.md) — between steps 3 and 5, the lighthouse's relay to the signing host. Reached over the overlay, never from the internet.
 
 Lighthouse fnet → owner fnet, over the overlay only. Same request and response bodies as `POST /v1/enroll`, minus the transport.
 

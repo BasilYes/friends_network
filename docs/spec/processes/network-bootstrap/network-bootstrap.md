@@ -82,6 +82,17 @@ sequenceDiagram
     deactivate PC
 ```
 
+## API methods used
+
+All four are calls from `owner fnet` to `lighthouse fnet` on the public listener. Fields and error codes: [api.md](../../units/0001%20friends-network/service/api.md).
+
+| Step | Method | Link |
+|---|---|---|
+| 6 | `GET /v1/health` | [health](../../units/0001%20friends-network/service/api.md#get-v1health) |
+| 8 | `GET /v1/identity` | [identity](../../units/0001%20friends-network/service/api.md#get-v1identitynetworkname) |
+| 8 | `POST /v1/bootstrap-proof` | [bootstrap-proof](../../units/0001%20friends-network/service/api.md#post-v1bootstrap-proof) |
+| 9 | `POST /v1/bootstrap-certificate` | [bootstrap-certificate](../../units/0001%20friends-network/service/api.md#post-v1bootstrap-certificate) |
+
 ## Requirements
 
 | Property | Target | Consequence if missed |

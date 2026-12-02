@@ -57,6 +57,10 @@ sequenceDiagram
     deactivate CLI
 ```
 
+## API methods used
+
+None. This process is entirely local to `owner fnet`: it edits the policy store, renders the config, and reloads its own Nebula process. No network call is made, and the listener is not involved — which is what makes remote administration impossible rather than merely discouraged.
+
 ## Requirements
 
 | Property | Target | Consequence if missed |

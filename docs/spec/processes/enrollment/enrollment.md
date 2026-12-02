@@ -71,6 +71,15 @@ sequenceDiagram
     deactivate FD
 ```
 
+## API methods used
+
+Two methods, different directions: `friend fnet` → `lighthouse fnet` over the internet, then `lighthouse fnet` → `owner fnet` over the overlay. Fields and error codes: [api.md](../../units/0001%20friends-network/service/api.md).
+
+| Step | Method | Link |
+|---|---|---|
+| 3 | `POST /v1/enroll` | [enroll](../../units/0001%20friends-network/service/api.md#post-v1enroll) |
+| 4 | `POST /v1/relay/sign` | [relay/sign](../../units/0001%20friends-network/service/api.md#post-v1relaysign) |
+
 ## Requirements
 
 | Property | Target | Consequence if missed |
