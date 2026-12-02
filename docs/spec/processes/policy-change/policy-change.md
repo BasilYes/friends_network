@@ -26,7 +26,6 @@ sequenceDiagram
     autonumber
     actor Owner
     participant CLI as owner fnet
-    participant DB as SQLite rows
     participant NB as nebula process
 
     Owner->>CLI: policy allow --group friend --tcp 445
@@ -35,7 +34,7 @@ sequenceDiagram
     alt invalid rule
         CLI--xOwner: reject, nothing written
     else valid
-        CLI->>DB: insert or update rule row
+        CLI->>CLI: insert or update rule row in SQLite
         CLI->>CLI: render config to config.yaml.new
         CLI->>NB: nebula -test -config config.yaml.new
         alt config invalid
@@ -50,7 +49,7 @@ sequenceDiagram
                 CLI->>CLI: restore previous config and reload
                 CLI--xOwner: fail with Nebula message
             else reload ok
-                CLI->>DB: write audit row
+                CLI->>CLI: write audit row
                 CLI-->>Owner: rule active, N rules total
             end
         end

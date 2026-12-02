@@ -14,6 +14,8 @@ Every process diagram names participants as `<owner> <unit type>` — `owner fne
 
 The owner prefix is required when two or more units of the same type take part in one process, because that is the only case where the reader must distinguish them. When a process involves a single `fnet`, `fnet` alone is enough — and `owner fnet` is still correct, just more specific than the process needs.
 
+Only running units are participants. A file is never an actor: the CA key, a rendered config and the SQLite file appear as self-directed steps on the unit that reads them (`PC->>PC: nebula-cert sign -in-pub`), never as their own lifeline.
+
 ## Contracts
 
 Not applicable while a single unit exists. When a second unit appears, each pair gets: protocol, message shape, versioning rule, timeout, retry and idempotency expectations.

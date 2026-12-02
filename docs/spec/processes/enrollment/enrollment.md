@@ -28,7 +28,6 @@ sequenceDiagram
     autonumber
     actor Owner
     participant PC as owner fnet
-    participant CA as CA key on owner fnet
     actor Friend
     participant FD as friend fnet
     participant LH as lighthouse fnet
@@ -54,8 +53,7 @@ sequenceDiagram
         PC--xLH: 410 invite_expired or invite_used
         LH--xFD: 410 with the code
     else invite valid
-        PC->>CA: nebula-cert sign -in-pub
-        CA-->>PC: host certificate
+        PC->>PC: nebula-cert sign -in-pub, reading ca.key from disk
         PC->>PC: mark invite used and write audit row in one transaction
         PC-->>LH: 200 certificate, CA, overlay IP, groups
         LH-->>FD: 200 same payload

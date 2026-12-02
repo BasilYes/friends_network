@@ -40,13 +40,11 @@ sequenceDiagram
     autonumber
     actor Owner
     participant PC as owner fnet
-    participant CA as CA key on owner fnet
     participant LH as lighthouse fnet
 
     Owner->>PC: fnet init --network NAME
     activate PC
-    PC->>CA: nebula-cert ca -encrypt, only if absent
-    CA-->>PC: ca.crt and encrypted ca.key
+    PC->>PC: nebula-cert ca -encrypt, only if absent
     PC->>PC: keygen and sign own host certificate
     PC-->>Owner: CA fingerprint and rotation dates
     deactivate PC
@@ -71,8 +69,7 @@ sequenceDiagram
         alt signature invalid
             PC--xOwner: abort, endpoint is not the intended lighthouse
         else signature valid
-            PC->>CA: nebula-cert sign -in-pub
-            CA-->>PC: lighthouse certificate
+            PC->>PC: nebula-cert sign -in-pub, reading ca.key from disk
             PC->>LH: POST /v1/bootstrap-certificate sealed to lighthouse key
             LH->>LH: unseal, write certificate, render config
             LH-->>PC: 200 installed
