@@ -4,7 +4,7 @@ The control service exposes exactly one public listener on the lighthouse. This 
 
 ## Transport
 
-- HTTPS, default port `8443`, path prefix `/v1`, JSON bodies, UTF-8.
+- HTTPS, default port `4243`, path prefix `/v1`, JSON bodies, UTF-8.
 - The client verifies the server's TLS SubjectPublicKeyInfo digest (lowercase hex SHA-256).
 - During bootstrap that digest is not known yet; identity is proven by a signature over a nonce instead, and the digest is learned in the same exchange.
 - After bootstrap the digest is carried in every invite, so every later connection is pinned.
