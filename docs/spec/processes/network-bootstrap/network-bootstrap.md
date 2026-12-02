@@ -33,15 +33,15 @@ Standing up a network from nothing: CA on the owner's PC, the PC's own identity,
 
 ## Sequence
 
-Bootstrap, from an empty directory on the owner's PC to two hosts that can see each other. Failure branches are drawn because they are the ones that must not be guessed at.
+The diagram names each participant as `<owner> <unit type>`, which is how every process in this document set is drawn: the unit type says what runs there, the owner prefix says whose it is.
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor Owner
-    participant PC as Owner PC service
-    participant CA as CA key on PC
-    participant LH as Lighthouse service
+    participant PC as owner fnet
+    participant CA as CA key on owner fnet
+    participant LH as lighthouse fnet
 
     Owner->>PC: fnet init --network NAME
     activate PC

@@ -27,11 +27,11 @@ Enrollment, including the three ways it must fail loudly: owner offline, invite 
 sequenceDiagram
     autonumber
     actor Owner
-    participant PC as Owner PC service
-    participant CA as CA key on PC
+    participant PC as owner fnet
+    participant CA as CA key on owner fnet
     actor Friend
-    participant FD as Friend device
-    participant LH as Lighthouse
+    participant FD as friend fnet
+    participant LH as lighthouse fnet
 
     Owner->>PC: fnet invite --to NAME --group friend
     activate PC

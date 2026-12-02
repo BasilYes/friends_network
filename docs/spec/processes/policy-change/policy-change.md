@@ -25,7 +25,7 @@ Opening or closing one inbound port on one host, safely enough that a bad rule c
 sequenceDiagram
     autonumber
     actor Owner
-    participant CLI as fnet policy
+    participant CLI as owner fnet
     participant DB as SQLite rows
     participant NB as nebula process
 

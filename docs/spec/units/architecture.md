@@ -8,6 +8,12 @@ One unit today: `0001 friends-network`. No inter-unit transport exists or is spe
 |---|---|---|
 | `0001 friends-network` | `TBD(owner)` — the orchestrator plus whatever it must place on a device | Nebula hosts and lighthouses it manages; `TBD(owner)` CA signing path |
 
+## Diagram naming convention
+
+Every process diagram names participants as `<owner> <unit type>` — `owner fnet`, `friend fnet`, `lighthouse fnet`. The unit type tells the reader what kind of component runs there; the owner prefix tells whose it is.
+
+The owner prefix is required when two or more units of the same type take part in one process, because that is the only case where the reader must distinguish them. When a process involves a single `fnet`, `fnet` alone is enough — and `owner fnet` is still correct, just more specific than the process needs.
+
 ## Contracts
 
 Not applicable while a single unit exists. When a second unit appears, each pair gets: protocol, message shape, versioning rule, timeout, retry and idempotency expectations.
