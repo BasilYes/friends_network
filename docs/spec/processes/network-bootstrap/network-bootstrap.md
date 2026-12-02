@@ -31,6 +31,60 @@ Standing up a network from nothing: CA on the owner's PC, the PC's own identity,
 11. Service on the PC writes its own config and starts Nebula.
 12. Both hosts see each other; the network exists.
 
+## Sequence
+
+Bootstrap, from an empty directory on the owner's PC to two hosts that can see each other. Failure branches are drawn because they are the ones that must not be guessed at.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Owner
+    participant PC as Owner PC service
+    participant CA as CA key on PC
+    participant LH as Lighthouse service
+
+    Owner->>PC: fnet init --network NAME
+    activate PC
+    PC->>CA: nebula-cert ca -encrypt, only if absent
+    CA-->>PC: ca.crt and encrypted ca.key
+    PC->>PC: keygen and sign own host certificate
+    PC-->>Owner: CA fingerprint and rotation dates
+    deactivate PC
+
+    Owner->>LH: start service
+    activate LH
+    LH->>LH: keygen only if absent
+    LH-->>Owner: static IP, port, TLS pin, bootstrap-token
+    deactivate LH
+
+    Owner->>PC: fnet lighthouse join IP PORT TOKEN
+    activate PC
+    PC->>LH: GET /v1/identity?network=NAME
+    LH-->>PC: public key, TLS digest, nonce
+    PC->>PC: compare returned key with the token
+    alt public key does not match the token
+        PC--xOwner: abort, nothing signed
+    else key matches
+        PC->>LH: POST /v1/bootstrap-proof with nonce
+        LH-->>PC: signature over nonce
+        PC->>PC: verify signature with token key
+        alt signature invalid
+            PC--xOwner: abort, endpoint is not the intended lighthouse
+        else signature valid
+            PC->>CA: nebula-cert sign -in-pub
+            CA-->>PC: lighthouse certificate
+            PC->>LH: POST /v1/bootstrap-certificate sealed to lighthouse key
+            LH->>LH: unseal, write certificate, render config
+            LH-->>PC: 200 installed
+            PC->>PC: render config and start nebula
+            LH->>LH: start nebula
+            PC->>LH: ping over the overlay
+            LH-->>PC: ICMP reply
+        end
+    end
+    deactivate PC
+```
+
 ## Requirements
 
 | Property | Target | Consequence if missed |

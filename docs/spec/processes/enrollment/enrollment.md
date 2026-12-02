@@ -19,6 +19,60 @@ Getting one new device onto one person's network, where the CA key stays on that
 7. **Device writes its config** (CA trust bundle, host cert, key, lighthouse list) and brings the tunnel up.
 8. **Owner sees the device appear** as active in the network's inventory.
 
+## Sequence
+
+Enrollment, including the three ways it must fail loudly: owner offline, invite dead, and a lighthouse that is not the one the invite named.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Owner
+    participant PC as Owner PC service
+    participant CA as CA key on PC
+    actor Friend
+    participant FD as Friend device
+    participant LH as Lighthouse
+
+    Owner->>PC: fnet invite --to NAME --group friend
+    activate PC
+    PC->>PC: reserve overlay IP, mint token, store hash, set 15 minute expiry
+    PC-->>Owner: invite blob
+    deactivate PC
+
+    Owner->>Friend: send the blob in chat
+    Friend->>FD: fnet join BLOB
+    activate FD
+    FD->>FD: nebula-cert keygen, private key stays on the device
+    FD->>LH: POST /v1/enroll with pinned TLS
+    activate LH
+    LH->>PC: POST /v1/relay/sign over the overlay
+    activate PC
+    alt owner host is offline
+        PC--xLH: 503 owner_offline
+        LH--xFD: 503 owner_offline, ask for a new invite
+    else invite expired or already used
+        PC--xLH: 410 invite_expired or invite_used
+        LH--xFD: 410 with the code
+    else invite valid
+        PC->>CA: nebula-cert sign -in-pub
+        CA-->>PC: host certificate
+        PC->>PC: mark invite used and write audit row in one transaction
+        PC-->>LH: 200 certificate, CA, overlay IP, groups
+        LH-->>FD: 200 same payload
+        FD->>FD: verify chain against the invite CA fingerprint
+        alt fingerprint mismatch
+            FD--xFriend: abort, no config written
+        else fingerprint matches
+            FD->>FD: write config and start nebula
+            FD->>PC: ping over the overlay
+            PC-->>FD: ICMP reply
+        end
+    end
+    deactivate PC
+    deactivate LH
+    deactivate FD
+```
+
 ## Requirements
 
 | Property | Target | Consequence if missed |

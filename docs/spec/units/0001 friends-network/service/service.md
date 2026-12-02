@@ -8,19 +8,34 @@ Orchestrates Nebula networks for a closed group: enrolls a new device into one o
 
 - Artefact: `TBD(owner)` — single binary, container, or package per platform.
 - Runtime: `TBD(owner)` — depends on the implementation language decision.
-- Exposed ports and protocols: `TBD(owner)` — none if it is a local CLI, one if a control API exists.
+- Exposed ports and protocols: `8443/tcp` HTTPS for the public listener; `4242/udp` for Nebula itself. Nothing else inbound.
 - Configuration surface: `TBD(owner)` — expected to be a declarative desired-state file per network.
 - Resource expectation: small; this is a control-plane tool, not a data path component.
 
 ## API
 
-One public listener on the lighthouse, with a distinct method per purpose:
+The wire contract is `openapi.yaml` in this folder — OpenAPI 3.1, six operations, ten schemas, no unresolved `$ref`. This section is the reasoning; the YAML is the contract. When they disagree, the YAML wins and this section is the bug.
 
-- `bootstrap` — unauthenticated inbound from the owner's PC; returns or accepts the lighthouse identity exchange.
-- `enroll` — unauthenticated inbound from a friend's device; accepts a public key plus an invite token, relays to the signing host.
-- `relay` — the overlay-side channel between lighthouse and the signing host.
+**Transport.** One listener, HTTPS, default port 8443, path prefix `/v1`. Nothing else is exposed. The client always verifies the server's TLS SPKI digest; during bootstrap the digest is not yet known, so identity is proven by a signature over a nonce instead (see below). No endpoint authenticates callers with a client certificate — the friend's device has no certificate yet, which is the entire point.
 
-Nothing is inferred from the caller: every method validates its own credential and refuses otherwise. `TBD(owner)` wire format and method names.
+| Operation | Method and path | Caller | Credential |
+|---|---|---|---|
+| `getHealth` | `GET /v1/health` | anyone | none, rate-limited, discloses no membership |
+| `getIdentity` | `GET /v1/identity?network=<name>` | owner's PC | none; returns public key, TLS digest, nonce |
+| `postBootstrapProof` | `POST /v1/bootstrap-proof` | owner's PC | nonce from `getIdentity` |
+| `postBootstrapCertificate` | `POST /v1/bootstrap-certificate` | owner's PC | sealed to the lighthouse public key from the bootstrap token |
+| `postEnroll` | `POST /v1/enroll` | friend's device | invite token, 15 minutes, single use |
+| `postRelaySign` | `POST /v1/relay/sign` | lighthouse only, over the overlay | source certificate must be the network's lighthouse |
+
+**Bootstrap is a two-step identity proof, not a trust-on-first-use shortcut.** `getIdentity` returns the lighthouse public key and a single-use nonce. The PC compares that key against the key carried in the bootstrap token the owner carried by hand, then asks for a signature over the nonce and verifies it. Only then does it sign a certificate — and it signs the *public key it was shown*, via `nebula-cert sign -in-pub`, never a key it generated itself. A mismatch anywhere aborts with no certificate and no partial state.
+
+**Delivery is sealed, not merely signed.** The certificate bundle is sealed to the lighthouse public key, so a party that knows the endpoint but not the token cannot read the identity material or substitute its own. The lighthouse installs and starts; it never receives `ca.key`, and `R-015` asserts the file is absent before any signing path runs.
+
+**Enrollment is synchronous and fails fast.** `/v1/enroll` returns the certificate, an error code, or `503 owner_offline` — there is no queue, no job id to poll, and no endpoint that accepts a request for later. `requestId` exists for log correlation only. The lighthouse validates nothing about the token: it relays, so it cannot become an authority.
+
+**Errors are a closed set.** Twelve codes in the schema, each one a decision the client can act on (`invite_expired` → ask for a new invite, `owner_offline` → try again when the owner is at the machine, `ip_conflict` → owner must reassign). Messages are one sentence and never contain tokens or key material. An implementation that invents a thirteenth code has broken the contract.
+
+**Headers.** `X-Client-Version` is required on `/v1/enroll` and checked before any relay, so a stale client fails in milliseconds instead of after a round trip through the overlay. `Retry-After` accompanies every `429`.
 
 ## Firewall generation
 
