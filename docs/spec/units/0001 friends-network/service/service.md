@@ -9,6 +9,7 @@ Orchestrates Nebula networks for a closed group: enrolls a new device into one o
 - Artefact: `TBD(owner)` — single binary, container, or package per platform.
 - Runtime: Rust, one static binary per platform. `nebula` and `nebula-cert` are invoked as subprocesses, never reimplemented.
 - Exposed ports and protocols: `4243/tcp` HTTPS for the public listener; `4242/udp` for Nebula itself. Nothing else inbound.
+- Platforms: Linux and Windows. TLS material for the listener is self-signed, generated at first start; the pinned fingerprint is the identity, not a public CA chain.
 - Configuration surface: declarative desired state per network plus a CLI. Command surface: [cli.md](cli.md).
 - Resource expectation: small; this is a control-plane tool, not a data path component.
 
@@ -51,7 +52,7 @@ Every external counterpart — `nebula-cert` argv contract, `nebula` runtime and
 
 - Upstream: `nebula`, `nebula-cert` binaries — required, version pinned.
 - Upstream: our own CA private key holder — required for any signing operation; the failure mode when it is unavailable must be explicit ("cannot enroll", not "enrolled without a certificate").
-- Upstream: our own lighthouses (`TBD(owner)` count and hosting) — a network with no reachable lighthouse cannot form, so their availability is a hard dependency, not an optimisation. Each lighthouse holds a static global IP, as Nebula requires.
+- Upstream: our own lighthouses — **at least two per network**, each with a static global IP, as Nebula requires. A network with no reachable lighthouse cannot form, so their availability is a hard dependency, not an optimisation. Hosting of the additional nodes is `TBD(owner)`.
 
 ## Non-functional requirements
 

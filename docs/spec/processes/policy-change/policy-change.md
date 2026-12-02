@@ -81,6 +81,6 @@ None. This process is entirely local to `owner fnet`: it edits the policy store,
 
 ## Open decisions
 
-- `TBD(owner)` ICMP scope — canonical entry in `docs/constitution.md`.
+- **Decided 2026-12-02:** the seeded rule covers ICMP and ICMPv6 in one `proto: icmp` entry, because Nebula matches both protocol numbers against the same rule bucket.
 - `TBD(owner)` Whether a rule may name a source host rather than a group.
 - `TBD(owner)` Port ranges: one row per port, or a range column.

@@ -62,4 +62,4 @@ This is the step where a mistake is unrecoverable. A CA generated with the wrong
 - **Decided 2026-12-01:** the CA may be constrained at creation with `-groups` and `-networks`, so a stolen key cannot mint identities outside the declared set.
 - **Decided 2026-12-01:** default overlay range is a random `10.x.y.0/24` chosen to avoid every network the machine already joined; an explicit range may be given at creation.
 - **Decided 2026-12-01:** CA duration 1 year, rotated at 8 months; host certificates 90 days, rotated at 60. Rotation itself is a later requirement — this one only records the dates.
-- `TBD(owner)` Bootstrap token lifetime for the lighthouse.
+- **Decided 2026-12-02:** bootstrap token lifetime is 15 minutes.

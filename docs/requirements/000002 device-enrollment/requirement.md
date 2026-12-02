@@ -56,5 +56,5 @@ Success is a friend who has never used `nebula-cert` holding a working tunnel in
 
 - **Decided 2026-12-01:** the friend runs a CLI; one copyable blob pasted into an existing chat is the delivery channel; QR and link are future work.
 - `TBD(owner)` Invite token encoding and signing — canonical entry in `docs/constitution.md`.
-- `TBD(owner)` Overlay IP allocation: fixed per invite, or first-free from a pool.
+- **Decided 2026-12-02:** the overlay IP is chosen at invite creation — the owner may specify one, otherwise a random free address is taken from the network's pool.
 - `TBD(owner)` Whether the friend may choose the device name.

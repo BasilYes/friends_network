@@ -45,7 +45,7 @@ Unique constraints: `(network_id, name)`, `(network_id, overlay_ip)`. Both are e
 | `token_hash` | text, unique | Hash only; the token itself is never stored |
 | `invitee` | text | Free-form label of who it is for |
 | `groups` | text | Groups the invite grants |
-| `overlay_ip` | text | Address reserved for this invite |
+| `overlay_ip` | text | Address reserved for this invite: owner-specified, or a random free address from the network's pool (decided 2026-12-02). Reserved at invite time so two live invites cannot claim one address. |
 | `created_at` / `expires_at` | timestamp | 15-minute lifetime |
 | `used_at` | timestamp, nullable | Set once, at first successful signature |
 | `used_by_host_id` | FK → `hosts.id`, nullable | |

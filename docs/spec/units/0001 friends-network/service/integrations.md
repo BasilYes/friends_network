@@ -117,6 +117,7 @@ logging:
 Rules for this file:
 
 - The `inbound` list contains exactly the policy rows. No default beyond the seeded ICMP rule.
+- **The ICMP rule covers IPv4 and IPv6.** Nebula parses only `any|tcp|udp|icmp`, and its matcher puts both `IPProtocolICMP` and `IPProtocolICMPv6` through the same ICMP rule bucket (`firewall.go`). So `proto: icmp` is genuinely "all ICMP" — there is no `icmpv6` proto value, and none is needed.
 - `am_lighthouse: true` and an empty `static_host_map` for the lighthouse host itself.
 - Paths are absolute and inside the data dir; one `tun.dev` per network, unique per machine.
 - The renderer is shared by bootstrap, enrollment and policy change, so a config always looks the same regardless of which command wrote it.
@@ -153,7 +154,9 @@ Everything else — encryption, handshake, NAT traversal, relay behaviour — is
 | Atomic writes | Render to `<file>.new`, `fsync`, `rename`. A reader never sees a half-written config. |
 | User | Runs as the invoking user. The lighthouse service runs as a dedicated system user with no shell; it never needs the CA key, and refuses to start if one is present. |
 | Signals | `SIGTERM` → stop Nebula child, exit 0. `SIGHUP` → re-render and reload. `SIGINT` → same as `SIGTERM` in `serve`, abort in one-shot commands. |
-| systemd | `fnet lighthouse serve` is the only long-running mode; unit is `Type=simple`, `Restart=on-failure`, `RestartSec=5`, no privileges beyond `CAP_NET_ADMIN` for the child Nebula process. |
+| systemd (Linux) | `fnet lighthouse serve` is the only long-running mode; unit is `Type=simple`, `Restart=on-failure`, `RestartSec=5`, no privileges beyond `CAP_NET_ADMIN` for the child Nebula process. |
+| Windows service | The same `serve` mode wrapped as a Windows service (SIGTERM equivalent is a service stop). `TBD(owner)`: native service wrapper versus scheduled task. File modes become ACLs on the data dir; the CA key must be readable only by the service account. |
+| Platform parity | Linux and Windows are both first-class. Paths, TUN device naming (`nebula1` on Linux, adapter name on Windows) and signal handling differ; the config renderer must not assume POSIX. |
 | Clock | Certificate validity depends on system time. A host more than a few minutes skewed may fail to validate peers; we log a warning when the clock differs from the certificate's `notBefore` by more than 5 minutes. |
 | Locale | Output is UTF-8, English, no locale-dependent formatting. Timestamps are RFC 3339 UTC. |
 
@@ -187,4 +190,4 @@ No other outbound connection exists. Update checks, telemetry, crash reporting a
 | `nebula` / `nebula-cert` | 1.12.x (verified against v1.12.0) | Refuse to start, exit 4, name the detected version |
 | Rust toolchain | stable, pinned in `rust-toolchain.toml` | Build-time only |
 | SQLite | ≥ 3.35 (for `RETURNING`) | Refuse to start if the embedded library is older |
-| OS | Linux x86_64/arm64 for MVP | Other targets unbuilt, not unsupported by design |
+| OS | Linux x86_64/arm64 and Windows x86_64 | macOS and mobile unbuilt, not unsupported by design |

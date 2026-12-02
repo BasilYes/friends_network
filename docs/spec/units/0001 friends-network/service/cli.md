@@ -93,7 +93,7 @@ fnet lighthouse init [--listen <addr:port>] [--public-ip <ipv4>] [--token-ttl <d
 |---|---|---|---|
 | `--listen <addr:port>` | socket address | no | Bind address. Default `0.0.0.0:4243`. |
 | `--public-ip <ipv4>` | IPv4 | no | Advertised address. Detected when the host has exactly one global address; otherwise required. |
-| `--token-ttl <duration>` | duration | no | Lifetime of the printed bootstrap token. Default `10m` — provisional, `TBD(owner)`; the token only needs to survive the walk from the VPS console to the owner's machine. |
+| `--token-ttl <duration>` | duration | no | Lifetime of the printed bootstrap token. Default `15m`, matching the invite window; the token only needs to survive the walk from the VPS console to the owner's machine. |
 
 **Output:** public IP, port, TLS SPKI fingerprint, and the bootstrap token. The key is generated here and never leaves this machine; if a keypair already exists, it is reused and the command says so instead of regenerating (exit 0).
 

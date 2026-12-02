@@ -54,16 +54,21 @@ It is **not** a VPN product for strangers, not a hosted service, and not a repla
 - One source of truth for membership; generated artifacts (configs, certs) are derived, never hand-edited.
 - Fail loudly and early on a mismatch between expected and actual network state.
 
+- **2026-12-02 — Platforms: Linux and Windows.** Both are first-class for MVP; anything else is unbuilt, not unsupported by design. Windows needs its own service-management path, tracked as `TBD(owner)` in the integrations doc.
+- **2026-12-02 — All ICMP is allowed by default, IPv4 and IPv6.** Nebula's `proto: icmp` rule matches both ICMP and ICMPv6 packets (verified in `firewall.go`: the ICMP rule bucket is matched for both protocol numbers), so one rule covers "can I ping it" for either family. Nothing else is open inbound.
+- **2026-12-02 — Bootstrap token lifetime: 15 minutes**, the same window as an invite. The token exists to survive one walk from the VPS console to the owner's machine.
+- **2026-12-02 — Overlay IPs are chosen at invite creation**: the owner may specify one, otherwise the tool takes a random free address from the network's pool.
+- **2026-12-02 — TLS material for the listener is self-signed, generated at first start.** The identity that matters is the pinned fingerprint, not a public CA chain.
+- **2026-12-02 — More than one lighthouse per network.** At least two, so losing one host does not stop new discovery.
+
 ## Open decisions
 
 These are the questions still unanswered. Everything else raised during clarification is either decided in the decisions log above or recorded in a requirement.
 
-- `TBD(owner)` Supported device platforms for friends (Linux, Windows, macOS, iOS, Android).
-- `TBD(owner)` Whether ICMP means IPv4 only or also ICMPv6.
+Numeric NFR targets (latency, uptime, throughput) are a separate kind of gap: they are marked `TBD(owner)` inside the owning unit's requirement table, because a missing number blocks *validation*, not implementation, while a missing behavioural decision blocks both.
+
 - `TBD(owner)` Invite token encoding and what, if anything, signs it.
 - `TBD(owner)` Whether the friend may choose the device name, or the owner fixes it in the invite.
-- `TBD(owner)` Bootstrap token lifetime for the lighthouse.
-- `TBD(owner)` Overlay IP allocation: fixed per invite, or first-free from a pool.
-- `TBD(owner)` TLS material for the lighthouse listener: self-signed at first start, or a static keypair in config.
-- `TBD(owner)` Number of lighthouses per network, and where they are hosted.
+- `TBD(owner)` Where the additional lighthouses are hosted.
+- `TBD(owner)` Windows service management: a native service wrapper, or a scheduled task.
 - `TBD(owner)` Whether `status` probes lighthouse reachability or only reads local state.

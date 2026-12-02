@@ -99,7 +99,7 @@ All four are calls from `owner fnet` to `lighthouse fnet` on the public listener
 |---|---|---|
 | CA key location | owner's PC only; never on the lighthouse, never in transit | The one file that can impersonate every host, on an internet-facing box |
 | CA creation idempotency | creates only if absent; refuses to overwrite without an explicit flag | A second run silently replaces the trust root and strands every enrolled device |
-| Bootstrap token lifetime | `TBD(owner)` — short; this is a minutes-long operation | A leaked token lets an attacker take the lighthouse's identity |
+| Bootstrap token lifetime | **15 minutes** (decided 2026-12-02) — one walk from console to machine | A leaked token lets an attacker take the lighthouse's identity |
 | Token contents | lighthouse public key + expiry + network name; no private key | — |
 | Proof of possession | PC signs only after the lighthouse proves control of the private key | A machine that merely knows the endpoint can steal the lighthouse's identity |
 | Endpoint reachability | lighthouse's public IP and port discoverable without the overlay | Chicken-and-egg: the first certificate needs a channel, the overlay needs the certificate |
@@ -118,7 +118,7 @@ All four are calls from `owner fnet` to `lighthouse fnet` on the public listener
 
 ## Open decisions
 
-- `TBD(owner)` Bootstrap token lifetime.
+- **Decided 2026-12-02:** bootstrap token lifetime is 15 minutes.
 - **Decided 2026-12-01:** one public listener on the lighthouse, with distinct methods per purpose — no second port. It stays open, because friend enrollment is unauthenticated inbound by definition.
 - **Decided 2026-12-01:** the lighthouse has a static global IP, as Nebula requires of a lighthouse; the bootstrap flow may rely on that address being stable.
 - **Decided 2026-12-01:** the two token types get distinct names — `bootstrap-token` (lighthouse identity, short-lived) and `invite` (a friend's permission to enrol).
