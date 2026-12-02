@@ -14,7 +14,7 @@ Orchestrates Nebula networks for a closed group: enrolls a new device into one o
 
 ## API
 
-The wire contract is `openapi.yaml` in this folder — OpenAPI 3.1, six operations, ten schemas, no unresolved `$ref`. This section is the reasoning; the YAML is the contract. When they disagree, the YAML wins and this section is the bug.
+The wire contract is `api.md` in this folder: six methods, their credentials, request and response fields, and a closed set of twelve error codes. This section is the reasoning; `api.md` is the contract. When they disagree, `api.md` wins and this section is the bug.
 
 **Transport.** One listener, HTTPS, default port 8443, path prefix `/v1`. Nothing else is exposed. The client always verifies the server's TLS SPKI digest; during bootstrap the digest is not yet known, so identity is proven by a signature over a nonce instead (see below). No endpoint authenticates callers with a client certificate — the friend's device has no certificate yet, which is the entire point.
 
