@@ -10,7 +10,7 @@ Orchestrates Nebula networks for a closed group: enrolls a new device into one o
 - Runtime: Rust, one static binary per platform. `nebula` and `nebula-cert` are invoked as subprocesses, never reimplemented.
 - Exposed ports and protocols: `4243/tcp` HTTPS for the public listener; `4242/udp` for Nebula itself. Nothing else inbound.
 - Platforms: Linux and Windows. TLS material for the listener is self-signed, generated at first start; the pinned fingerprint is the identity, not a public CA chain.
-- Configuration surface: declarative desired state per network plus a CLI. Command surface: [cli.md](cli.md).
+- Configuration surface: declarative desired state per network plus a CLI. Command surface: [cli.md](cli.md). The generated Nebula config embeds the PKI inline (a Nebula feature), so it is a secret file written `0600` inside the data dir — see [integrations.md](integrations.md).
 - Resource expectation: small; this is a control-plane tool, not a data path component.
 
 ## API
