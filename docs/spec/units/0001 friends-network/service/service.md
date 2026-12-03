@@ -4,6 +4,8 @@
 
 Orchestrates Nebula networks for a closed group: enrolls a new device into one or more networks, issues and rotates host certificates, and keeps membership consistent across the group. It must never be the thing that holds a host private key.
 
+Ships as **two processes from one distribution**: `fnet` (CLI, short-lived, what a person runs) and `fnet service run` (long-lived, owns state, the CA unlock and the Nebula child). They talk over a local socket only — [ipc.md](ipc.md). The CLI never opens the database or the data dir directly; if it did, the split would be decoration.
+
 ## Distribution
 
 - Artefact: `TBD(owner)` — single binary, container, or package per platform.
@@ -21,7 +23,7 @@ The wire contract is `api.md` in this folder: six methods, their credentials, re
 
 The client always verifies the server's TLS SPKI digest; during bootstrap the digest is not yet known, so identity is proven by a signature over a nonce instead (see below). No endpoint authenticates callers with a client certificate — the friend's device has no certificate yet, which is the entire point.
 
-The operator-facing surface is `cli.md`; the wire surface is `api.md`. They are separate documents on purpose: one describes what a person types, the other what a client sends.
+The operator-facing surface is `cli.md`; the wire surface is `api.md`; the process-to-process surface on one machine is `ipc.md`. They are separate documents on purpose: one describes what a person types, one what a client sends over the network, one what the CLI asks the local service.
 
 | Operation | Method and path | Caller | Credential |
 |---|---|---|---|

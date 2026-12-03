@@ -11,6 +11,7 @@ Related: [service unit](service.md) · [wire API](api.md) · [CLI](cli.md) · [d
 | `nebula-cert` | external binary | we invoke | argv, files, exit code | [§1](#1-nebula-cert) |
 | `nebula` runtime | external binary | we supervise | config file, signals, control socket, exit code | [§2](#2-nebula-runtime) |
 | Nebula overlay | external protocol | peers do, we configure | UDP 4242, Nebula's own protocol | [§3](#3-nebula-overlay) |
+| owner fnet cli ↔ owner fnet service | internal, same unit | both | Unix socket / named pipe | [ipc.md](ipc.md) |
 | owner fnet | our unit | both | HTTPS `/v1` | [api.md](api.md) |
 | lighthouse fnet | our unit | both | HTTPS `/v1` over overlay | [api.md](api.md) |
 | friend fnet | our unit | both | HTTPS `/v1` | [api.md](api.md) |

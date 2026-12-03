@@ -27,53 +27,70 @@ Enrollment, including the three ways it must fail loudly: owner offline, invite 
 sequenceDiagram
     autonumber
     actor Owner
-    participant PC as owner fnet
+    participant OCLI as owner fnet cli
+    participant OSVC as owner fnet service
     actor Friend
-    participant FD as friend fnet
+    participant FCLI as friend fnet cli
+    participant FSVC as friend fnet service
     participant LH as lighthouse fnet
 
-    Owner->>PC: fnet invite --to NAME --group friend
-    activate PC
-    PC->>PC: reserve overlay IP, mint token, store hash, set 15 minute expiry
-    PC-->>Owner: invite blob
-    deactivate PC
+    Owner->>OCLI: fnet invite --to NAME --group friend
+    activate OCLI
+    OCLI->>OSVC: invite.create
+    activate OSVC
+    OSVC->>OSVC: reserve overlay IP, mint token, store hash, set 15 minute expiry
+    OSVC-->>OCLI: invite blob
+    deactivate OSVC
+    OCLI-->>Owner: blob
+    deactivate OCLI
 
     Owner->>Friend: send the blob in chat
-    Friend->>FD: fnet join BLOB
-    activate FD
-    FD->>FD: nebula-cert keygen, private key stays on the device
-    FD->>LH: POST /v1/enroll with pinned TLS
+    Friend->>FCLI: fnet join BLOB
+    activate FCLI
+    FCLI->>FSVC: join.run
+    activate FSVC
+    FSVC->>FSVC: nebula-cert keygen, private key stays on the device
+    FSVC->>LH: POST /v1/enroll with pinned TLS
     activate LH
-    LH->>PC: POST /v1/relay/sign over the overlay
-    activate PC
-    alt owner host is offline
-        PC--xLH: 503 owner_offline
-        LH--xFD: 503 owner_offline, ask for a new invite
+    LH->>OSVC: POST /v1/relay/sign over the overlay
+    activate OSVC
+    alt owner service is offline
+        OSVC--xLH: 503 owner_offline
+        LH--xFSVC: 503 owner_offline
+        FSVC--xFCLI: error owner_offline
+        FCLI--xFriend: ask for a new invite
     else invite expired or already used
-        PC--xLH: 410 invite_expired or invite_used
-        LH--xFD: 410 with the code
+        OSVC--xLH: 410 invite_expired or invite_used
+        LH--xFSVC: 410 with the code
+        FSVC--xFCLI: error invite dead
+        FCLI--xFriend: ask for a new invite
     else invite valid
-        PC->>PC: nebula-cert sign -in-pub, reading ca.key from disk
-        PC->>PC: mark invite used and write audit row in one transaction
-        PC-->>LH: 200 certificate, CA, overlay IP, groups
-        LH-->>FD: 200 same payload
-        FD->>FD: verify chain against the invite CA fingerprint
+        OSVC->>OSVC: sign with ca.key, mark invite used, write audit row
+        OSVC-->>LH: 200 certificate, CA, overlay IP, groups
+        LH-->>FSVC: 200 same payload
+        FSVC->>FSVC: verify chain against the invite CA fingerprint
         alt fingerprint mismatch
-            FD--xFriend: abort, no config written
+            FSVC--xFCLI: abort, no config written
+            FCLI--xFriend: certificate did not verify
         else fingerprint matches
-            FD->>FD: write config and start nebula
-            FD->>PC: ping over the overlay
-            PC-->>FD: ICMP reply
+            FSVC->>FSVC: write config and start nebula
+            FSVC->>OSVC: ping over the overlay
+            OSVC-->>FSVC: ICMP reply
+            FSVC-->>FCLI: enrolled
+            FCLI-->>Friend: connected
         end
     end
-    deactivate PC
     deactivate LH
-    deactivate FD
+    deactivate OSVC
+    deactivate FSVC
+    deactivate FCLI
 ```
 
 ## API methods used
 
-Two methods, different directions: `friend fnet` → `lighthouse fnet` over the internet, then `lighthouse fnet` → `owner fnet` over the overlay. Fields and error codes: [api.md](../../units/0001%20friends-network/service/api.md).
+Two methods, different directions: `friend fnet service` → `lighthouse fnet` over the internet, then `lighthouse fnet` → `owner fnet service` over the overlay. Fields and error codes: [api.md](../../units/0001%20friends-network/service/api.md).
+
+On each machine the human step goes through IPC first: `invite.create` on the owner's side and `join.run` on the friend's ([ipc.md](../../units/0001%20friends-network/service/ipc.md)).
 
 | Step | Method | Link |
 |---|---|---|

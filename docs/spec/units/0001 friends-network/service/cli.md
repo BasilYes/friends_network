@@ -1,14 +1,14 @@
 # friends-network — CLI reference
 
-The complete command surface of `fnet`. Every command below is local to the machine it runs on: `fnet` never administers another host, and the only network traffic any of these commands produce is the enrollment and bootstrap exchanges described in [api.md](api.md).
+The complete command surface of `fnet`. `fnet` is a client: every command becomes a request to the local `fnet service run` over a Unix socket (Linux) or named pipe (Windows). Format, framing, methods and error codes are in [ipc.md](ipc.md). The CLI never reads or writes the data dir itself.
 
-Related: [service unit](service.md) · [database](../database/database.md) · [integrations](integrations.md) · processes [network-bootstrap](../../../processes/network-bootstrap/network-bootstrap.md), [enrollment](../../../processes/enrollment/enrollment.md), [policy-change](../../../processes/policy-change/policy-change.md)
+Related: [service unit](service.md) · [ipc.md](ipc.md) · [database](../database/database.md) · [integrations](integrations.md) · processes [network-bootstrap](../../../processes/network-bootstrap/network-bootstrap.md), [enrollment](../../../processes/enrollment/enrollment.md), [policy-change](../../../processes/policy-change/policy-change.md)
 
 ## Contents
 
 | Group | Commands |
 |---|---|
-| Setup | `fnet init`, `fnet ca fingerprint`, `fnet lighthouse init`, `fnet lighthouse join`, `fnet lighthouse serve` |
+| Setup | `fnet service run`, `fnet service stop`, `fnet init`, `fnet ca fingerprint`, `fnet lighthouse init`, `fnet lighthouse join` |
 | Invites | `fnet invite`, `fnet invites list`, `fnet invites revoke` |
 | Joining | `fnet join` |
 | Policy | `fnet policy allow`, `fnet policy deny`, `fnet policy list` |
@@ -40,6 +40,31 @@ Accepted by every command, before or after the subcommand.
 | 7 | Invite dead | Expired or already used |
 
 Commands that map to API errors use the same numbering as the codes table in [api.md](api.md#codes), so a script can branch on the exit code without parsing text.
+
+## fnet service run
+
+Start the local service in the foreground. This is the process every other command talks to; the systemd unit (Linux) or service wrapper (Windows) runs exactly this command.
+
+```
+fnet service run [--listen <addr:port>] [--log-level <level>]
+```
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `--listen <addr:port>` | socket address | no | Public listener bind address, default `0.0.0.0:4243`. Only meaningful on a lighthouse. |
+| `--log-level <level>` | `error`\|`warn`\|`info`\|`debug` | no | Default `info`. |
+
+Opens the local control socket (see [ipc.md](ipc.md)) and, if this host has a certificate, starts and supervises Nebula. If a `ca.key` is present on a host that should not sign, it refuses to start and names the file.
+
+## fnet service stop
+
+Ask the running service to shut down cleanly: stop the Nebula child, close the socket, exit 0.
+
+```
+fnet service stop
+```
+
+Exits 6 with `service is not running` when nothing is listening. There is no `--force`; a service that will not stop is a bug to investigate, not to signal-kill from a second terminal.
 
 ## fnet init
 
@@ -117,21 +142,6 @@ fnet lighthouse join --endpoint <ip:port> --token <bootstrap-token>
 **Refuses when:** the returned key differs from the token (exit 5) · the nonce signature does not verify (exit 5) · the token expired (exit 7) · the CA needed for signing is locked and the passphrase is wrong (exit 5) · the lighthouse reports an existing identity (exit 4).
 
 **Never:** writes `ca.key` outside the data dir, sends a private key anywhere, or signs a key it generated itself.
-
-## fnet lighthouse serve
-
-Run the listener. Intended for a systemd unit, not for interactive use.
-
-```
-fnet lighthouse serve [--listen <addr:port>] [--log-level <level>]
-```
-
-| Argument | Type | Required | Description |
-|---|---|---|---|
-| `--listen <addr:port>` | socket address | no | Overrides the bind address stored at init. |
-| `--log-level <level>` | `error`\|`warn`\|`info`\|`debug` | no | Default `info`. |
-
-Serves the six methods in [api.md](api.md). Holds no CA key material; if `ca.key` is found in the data dir it refuses to start (exit 4) and names the file.
 
 ## fnet invite
 
@@ -280,5 +290,6 @@ fnet version [--json]
 
 - `--output json` on every command; one object per invocation, no prose on stdout.
 - Exit codes are stable and documented above; text output is not a contract.
+- Every command requires the local service to be running. Without it: exit 6, `service is not running`, with the command to start it.
 - Nothing prints a token, private key or passphrase, at any verbosity.
-- `fnet` never writes outside the data dir, except generated Nebula configs at the path `config path` reports.
+- `fnet` never writes outside the data dir, except generated Nebula configs at the path `config path` reports — and the CLI does not write those either; the service does.

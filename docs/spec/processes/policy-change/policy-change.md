@@ -25,41 +25,50 @@ Opening or closing one inbound port on one host, safely enough that a bad rule c
 sequenceDiagram
     autonumber
     actor Owner
-    participant CLI as owner fnet
+    participant CLI as owner fnet cli
+    participant SVC as owner fnet service
     participant NB as nebula process
 
     Owner->>CLI: policy allow --group friend --tcp 445
     activate CLI
-    CLI->>CLI: validate protocol, port, group against signed certs
+    CLI->>SVC: policy.allow
+    activate SVC
+    SVC->>SVC: validate protocol, port, group against signed certs
     alt invalid rule
-        CLI--xOwner: reject, nothing written
+        SVC--xCLI: reject, nothing written
+        CLI--xOwner: error naming the field
     else valid
-        CLI->>CLI: insert or update rule row in SQLite
-        CLI->>CLI: render config to config.yaml.new
-        CLI->>NB: nebula -test -config config.yaml.new
+        SVC->>SVC: insert row and render config to config.yaml.new
+        SVC->>NB: nebula -test -config config.yaml.new
         alt config invalid
-            NB-->>CLI: non-zero exit
-            CLI->>CLI: discard .new, keep live config
-            CLI--xOwner: fail with Nebula message
+            NB-->>SVC: non-zero exit
+            SVC->>SVC: discard .new, keep live config
+            SVC--xCLI: error with Nebula message
+            CLI--xOwner: change not applied
         else config valid
-            CLI->>CLI: rename .new over config.yaml
-            CLI->>NB: nebula ctl reload
+            SVC->>SVC: rename .new over config.yaml
+            SVC->>NB: nebula ctl reload
             alt reload fails
-                NB-->>CLI: error
-                CLI->>CLI: restore previous config and reload
-                CLI--xOwner: fail with Nebula message
+                NB-->>SVC: error
+                SVC->>SVC: restore previous config and reload
+                SVC--xCLI: error with Nebula message
+                CLI--xOwner: change not applied
             else reload ok
-                CLI->>CLI: write audit row
-                CLI-->>Owner: rule active, N rules total
+                SVC->>SVC: write audit row
+                SVC-->>CLI: rule active, N rules total
+                CLI-->>Owner: done
             end
         end
     end
+    deactivate SVC
     deactivate CLI
 ```
 
 ## API methods used
 
-None. This process is entirely local to `owner fnet`: it edits the policy store, renders the config, and reloads its own Nebula process. No network call is made, and the listener is not involved — which is what makes remote administration impossible rather than merely discouraged.
+None over HTTP. This process is entirely local to `owner fnet service`: it edits the policy store, renders the config, and reloads its own Nebula process. No network call is made, and the public listener is not involved — which is what makes remote administration impossible rather than merely discouraged.
+
+The only interface involved is IPC: `owner fnet cli` sends `policy.allow` / `policy.deny` / `policy.list` over the local socket ([ipc.md](../../units/0001%20friends-network/service/ipc.md)).
 
 ## Requirements
 

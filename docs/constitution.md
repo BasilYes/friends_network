@@ -30,6 +30,7 @@ It is **not** a VPN product for strangers, not a hosted service, and not a repla
 ## Operational standards
 
 - **Deny by default.** Every generated config admits **no inbound traffic** until a rule says otherwise, with one exception: **ICMP is allowed from any host in the network**, so reachability is testable with `ping` the moment a device joins. Decided 2026-12-01. Everything else must be opened explicitly.
+- **One writer per machine.** The CLI is a client; the service owns state, the CA unlock, the database and the Nebula child. No command reaches into the data dir directly, and nothing but the service opens `state.sqlite`. Enforced by architecture, not by convention.
 - **ICMP is a diagnostic, not a permission.** It proves the tunnel works; it grants no service access. Its presence must never be cited as "the network is open".
 - **Every open port is declared, recorded and visible.** A rule lives in the host's policy store with who added it and when; `status` lists open ports, and a port that cannot be traced to a rule is a defect.
 - **Rules are per host, controlled by that host's owner.** A network owner cannot open or close ports on someone else's machine; enrollment moves identity, never authority.

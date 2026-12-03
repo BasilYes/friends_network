@@ -39,15 +39,20 @@ The diagram names each participant as `<owner> <unit type>`, which is how every 
 sequenceDiagram
     autonumber
     actor Owner
-    participant PC as owner fnet
+    participant CLI as owner fnet cli
+    participant SVC as owner fnet service
     participant LH as lighthouse fnet
 
-    Owner->>PC: fnet init --network NAME
-    activate PC
-    PC->>PC: nebula-cert ca -encrypt, only if absent
-    PC->>PC: keygen and sign own host certificate
-    PC-->>Owner: CA fingerprint and rotation dates
-    deactivate PC
+    Owner->>CLI: fnet init --network NAME
+    activate CLI
+    CLI->>SVC: network.init
+    activate SVC
+    SVC->>SVC: nebula-cert ca -encrypt, only if absent
+    SVC->>SVC: keygen and sign own host certificate
+    SVC-->>CLI: fingerprint and rotation dates
+    deactivate SVC
+    CLI-->>Owner: CA fingerprint
+    deactivate CLI
 
     Owner->>LH: start service
     activate LH
@@ -55,36 +60,45 @@ sequenceDiagram
     LH-->>Owner: static IP, port, TLS pin, bootstrap-token
     deactivate LH
 
-    Owner->>PC: fnet lighthouse join IP PORT TOKEN
-    activate PC
-    PC->>LH: GET /v1/identity?network=NAME
-    LH-->>PC: public key, TLS digest, nonce
-    PC->>PC: compare returned key with the token
+    Owner->>CLI: fnet lighthouse join IP PORT TOKEN
+    activate CLI
+    CLI->>SVC: lighthouse.join
+    activate SVC
+    SVC->>LH: GET /v1/identity?network=NAME
+    LH-->>SVC: public key, TLS digest, nonce
+    SVC->>SVC: compare returned key with the token
     alt public key does not match the token
-        PC--xOwner: abort, nothing signed
+        SVC--xCLI: error, nothing signed
+        CLI--xOwner: abort
     else key matches
-        PC->>LH: POST /v1/bootstrap-proof with nonce
-        LH-->>PC: signature over nonce
-        PC->>PC: verify signature with token key
+        SVC->>LH: POST /v1/bootstrap-proof with nonce
+        LH-->>SVC: signature over nonce
+        SVC->>SVC: verify signature with token key
         alt signature invalid
-            PC--xOwner: abort, endpoint is not the intended lighthouse
+            SVC--xCLI: error, endpoint is not the intended lighthouse
+            CLI--xOwner: abort
         else signature valid
-            PC->>PC: nebula-cert sign -in-pub, reading ca.key from disk
-            PC->>LH: POST /v1/bootstrap-certificate sealed to lighthouse key
+            SVC->>SVC: nebula-cert sign -in-pub, reading ca.key from disk
+            SVC->>LH: POST /v1/bootstrap-certificate sealed to lighthouse key
             LH->>LH: unseal, write certificate, render config
-            LH-->>PC: 200 installed
-            PC->>PC: render config and start nebula
+            LH-->>SVC: 200 installed
+            SVC->>SVC: render config and start nebula
             LH->>LH: start nebula
-            PC->>LH: ping over the overlay
-            LH-->>PC: ICMP reply
+            SVC->>LH: ping over the overlay
+            LH-->>SVC: ICMP reply
+            SVC-->>CLI: installed
+            CLI-->>Owner: done
         end
     end
-    deactivate PC
+    deactivate SVC
+    deactivate CLI
 ```
 
 ## API methods used
 
-All four are calls from `owner fnet` to `lighthouse fnet` on the public listener. Fields and error codes: [api.md](../../units/0001%20friends-network/service/api.md).
+All four are calls from `owner fnet service` to `lighthouse fnet` on the public listener. Fields and error codes: [api.md](../../units/0001%20friends-network/service/api.md).
+
+The human side of this process is IPC, not HTTP: `owner fnet cli` sends `network.init` and `lighthouse.join` to `owner fnet service` over the local socket ([ipc.md](../../units/0001%20friends-network/service/ipc.md)).
 
 | Step | Method | Link |
 |---|---|---|
