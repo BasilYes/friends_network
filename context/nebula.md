@@ -63,3 +63,11 @@ Raw MDX is useful when the rendered docs time out. These are the exact sources f
 - https://raw.githubusercontent.com/DefinedNet/nebula-docs/main/src/content/docs/docs/config/firewall.mdx Raw `firewall` config reference.
 - https://raw.githubusercontent.com/DefinedNet/nebula-docs/main/src/content/docs/docs/config/tun.mdx Raw `tun` config reference.
 - https://raw.githubusercontent.com/DefinedNet/nebula-docs/main/src/content/docs/docs/config/listen.mdx Raw `listen` config reference.
+
+## Transfer-point design notes
+
+- A Nebula lighthouse is a discovery node; it does not forward data by default. Data relay is separate: `relay.am_relay` and `relay.use_relays`, and a relay cannot relay to another relay.
+- A lighthouse can run without a TUN interface via `tun.disabled: true`, but it still needs a certificate, a fixed `listen.port`, and the CA trust bundle. Multiple lighthouse instances on one host need distinct UDP ports and config directories.
+- `listen.port: 0` is recommended for roaming hosts and assigns a dynamic port. Lighthouses need a fixed port.
+- The federated design adds a TCP reverse tunnel outside Nebula for control-plane traffic, because enrollment must work before a host has a Nebula certificate. The lighthouse forwards encrypted bytes and does not terminate the provider's TLS.
+- One Nebula process serves one network. A host that serves multiple providers or networks runs multiple lighthouse instances with distinct ports and state.

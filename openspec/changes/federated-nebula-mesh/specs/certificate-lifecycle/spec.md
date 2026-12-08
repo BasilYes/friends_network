@@ -20,6 +20,11 @@ The agent SHALL request renewal when a host certificate has 50 percent or less o
 - **WHEN** a host certificate has more than 50 percent of its lifetime remaining
 - **THEN** the agent does not request renewal
 
+#### Scenario: Renewal through a transfer endpoint
+
+- **WHEN** a host certificate is due for renewal and the provider is reachable only through a lighthouse
+- **THEN** the agent renews through the transfer endpoint and applies the new certificate without a new invite
+
 ### Requirement: Hot certificate reload
 
 The agent SHALL apply a renewed certificate with a reload signal when the certificate's networks and curve match the running certificate. The agent MUST restart the instance when an address family or curve changes.
@@ -103,3 +108,17 @@ The provider and agent SHALL expose certificate expiry for every host and MUST w
 
 - **WHEN** a certificate enters the warning window
 - **THEN** the provider and agent emit a warning identifying the host and expiry
+
+### Requirement: Lighthouse certificate lifecycle
+
+A lighthouse SHALL receive and renew a Nebula host certificate from its provider like any other host. The provider SHALL deliver the renewed certificate and CA bundle over the established transfer tunnel, and the lighthouse MUST validate the configuration before reloading or restarting.
+
+#### Scenario: Lighthouse renewal over the tunnel
+
+- **WHEN** a lighthouse's certificate reaches the renewal threshold
+- **THEN** the provider sends a renewed certificate over the tunnel and the lighthouse applies it without a new claim code
+
+#### Scenario: Renewal failure is isolated
+
+- **WHEN** the lighthouse rejects a renewed certificate or configuration
+- **THEN** it keeps the last known good configuration and reports the failure without closing the transfer tunnel

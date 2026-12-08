@@ -52,14 +52,19 @@ Before applying a membership, the agent SHALL detect overlaps between its prefix
 - **WHEN** a membership's prefix overlaps a local interface route
 - **THEN** the agent refuses the membership and identifies the local route
 
-### Requirement: Lighthouse mapping
+### Requirement: Lighthouse overlay mapping
 
-The agent SHALL render static host map entries and lighthouse hosts for every assigned address family. Lighthouses MUST use a fixed underlay port, while non-lighthouse hosts MUST use a dynamic listen port.
+The agent SHALL render static host map entries and lighthouse hosts for every assigned address family using the provider-assigned overlay addresses and the lighthouse's public underlay address. The provider's transfer endpoint MUST NOT be treated as an overlay route.
 
 #### Scenario: Dual-stack lighthouse mapping
 
 - **WHEN** a lighthouse has both IPv4 and IPv6 overlay addresses
 - **THEN** the agent renders both addresses in the static host map and lighthouse host list
+
+#### Scenario: Provider behind NAT has no overlay route
+
+- **WHEN** a provider has no overlay address and uses a transfer endpoint
+- **THEN** the agent reaches the provider through the transfer endpoint and does not add an overlay route for the provider
 
 #### Scenario: Dynamic client port
 

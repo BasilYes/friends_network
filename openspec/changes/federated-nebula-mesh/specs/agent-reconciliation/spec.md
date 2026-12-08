@@ -2,28 +2,52 @@
 
 ## Purpose
 
-Defines how the agent authenticates to providers, polls desired state, applies it atomically, supervises per-membership Nebula instances, and reports health.
+Defines how the agent authenticates to providers, reaches them through lighthouse transfer endpoints, polls desired state, applies it atomically, supervises per-membership Nebula instances, and reports health.
 
 ## ADDED Requirements
 
 ### Requirement: Signed state requests
 
-The agent SHALL authenticate every provider request with an Ed25519 signature bound to the provider origin, method, path, body hash, and timestamp. The provider MUST reject invalid signatures and stale or replayed requests.
+The agent SHALL authenticate every provider request with an Ed25519 signature bound to the provider identifier, method, path, body hash, and timestamp. The provider MUST reject invalid signatures and stale or replayed requests, and changing transfer endpoints MUST NOT invalidate a valid provider identity.
 
 #### Scenario: Valid signature is accepted
 
-- **WHEN** the agent sends a correctly signed request to its provider
+- **WHEN** the agent sends a correctly signed request to its provider through a transfer endpoint
 - **THEN** the provider accepts the request
 
-#### Scenario: Wrong audience is rejected
+#### Scenario: Wrong provider is rejected
 
 - **WHEN** a signature made for one provider is replayed to another provider
 - **THEN** the second provider rejects the request
+
+#### Scenario: Lighthouse change does not break the signature
+
+- **WHEN** the same provider is reached through a different lighthouse transfer endpoint
+- **THEN** the existing provider-bound signature remains valid
 
 #### Scenario: Stale request is rejected
 
 - **WHEN** a request timestamp is outside the allowed clock skew
 - **THEN** the provider rejects the request
+
+### Requirement: Transfer endpoint selection and failover
+
+The agent SHALL store the provider's advertised transfer endpoints and MUST try them in order until one reaches the provider. The agent SHALL accept a newer endpoint list from state and report which endpoint is in use.
+
+#### Scenario: First endpoint fails
+
+- **WHEN** the first transfer endpoint is unreachable
+- **THEN** the agent tries the next endpoint and continues when one succeeds
+
+#### Scenario: Endpoint list is updated
+
+- **WHEN** state advertises a newer transfer endpoint list
+- **THEN** the agent records the list and uses it on subsequent polls
+
+#### Scenario: No endpoint works
+
+- **WHEN** every advertised transfer endpoint fails
+- **THEN** the agent keeps the current configuration and reports the provider as unreachable
 
 ### Requirement: Revisioned state
 
@@ -60,7 +84,7 @@ The agent SHALL run one Nebula instance per membership with a unique local TUN d
 #### Scenario: Two memberships run independently
 
 - **WHEN** a device has two memberships
-- **THEN** it runs two Nebula instances with distinct TUN devices and service units
+- **THEN** it runs two Nebula instances with distinct TUN devices, service units, and transfer endpoints
 
 #### Scenario: Instance failure is isolated
 
@@ -69,12 +93,12 @@ The agent SHALL run one Nebula instance per membership with a unique local TUN d
 
 ### Requirement: Health reporting
 
-The agent SHALL report the applied revision, certificate fingerprint and expiry, instance state, last handshake, and agent version to each provider. The provider SHALL expose the last-seen time for each host.
+The agent SHALL report the applied revision, certificate fingerprint and expiry, instance state, last handshake, transfer endpoint in use, and agent version to each provider. The provider SHALL expose the last-seen time for each host.
 
 #### Scenario: Provider sees host health
 
 - **WHEN** the agent completes a poll
-- **THEN** the provider records the applied revision, certificate expiry, and last-seen time
+- **THEN** the provider records the applied revision, certificate expiry, transfer endpoint, and last-seen time
 
 #### Scenario: Offline host is visible
 
@@ -83,16 +107,16 @@ The agent SHALL report the applied revision, certificate fingerprint and expiry,
 
 ### Requirement: Offline tolerance
 
-When a provider is unreachable, the agent SHALL keep the last known good configuration and instance running, back off retries, and MUST NOT delete local state.
+When every advertised transfer endpoint is unreachable, the agent SHALL keep the last known good configuration and instance running, back off retries, and MUST NOT delete local state.
 
 #### Scenario: Provider outage does not stop the tunnel
 
-- **WHEN** a provider is unreachable
+- **WHEN** all transfer endpoints are unreachable
 - **THEN** the existing Nebula instance keeps running with its current certificate
 
 #### Scenario: Recovery resumes polling
 
-- **WHEN** the provider becomes reachable again
+- **WHEN** a transfer endpoint reaches the provider again
 - **THEN** the agent resumes polling and applies any newer revision
 
 ### Requirement: Leave membership

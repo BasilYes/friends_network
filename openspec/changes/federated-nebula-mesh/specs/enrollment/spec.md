@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines how a device proves possession of its keys, redeems an invitation, and obtains a host certificate and network state from a provider.
+Defines how a device proves possession of its keys, redeems an invitation through a lighthouse transfer endpoint, and obtains a host certificate and network state from a provider.
 
 ## ADDED Requirements
 
@@ -48,9 +48,28 @@ A device SHALL be identified by an Ed25519 API public key. A provider SHALL dedu
 - **WHEN** an already enrolled device redeems an invite for another network on the same provider
 - **THEN** the provider adds a host membership to the existing device record
 
+### Requirement: Enrollment through a transfer endpoint
+
+The agent SHALL reach the provider through a lighthouse transfer endpoint, verify the provider's pinned control-plane certificate, and complete enrollment without requiring an inbound connection to the provider.
+
+#### Scenario: Provider behind NAT enrolls a device
+
+- **WHEN** a device redeems an invite for a provider that has no public inbound address
+- **THEN** the agent connects to the lighthouse transfer endpoint, verifies the provider pin, and completes enrollment through the tunnel
+
+#### Scenario: Provider is offline
+
+- **WHEN** the provider is not connected to any advertised transfer endpoint
+- **THEN** the agent fails before consuming the token and reports the provider as unreachable
+
+#### Scenario: Endpoint failover during enrollment
+
+- **WHEN** the first advertised transfer endpoint cannot reach the provider
+- **THEN** the agent tries the next endpoint before reporting failure
+
 ### Requirement: Host certificate issuance
 
-On successful enrollment, the provider SHALL assign overlay addresses and groups, sign a Nebula certificate v2 with the network CA, and return the certificate, CA bundle, blocklist, lighthouses, groups catalog, and state revision.
+On successful enrollment, the provider SHALL assign overlay addresses and groups, sign a Nebula certificate v2 with the network CA, and return the certificate, CA bundle, blocklist, lighthouses, transfer endpoints, groups catalog, and state revision.
 
 #### Scenario: Certificate contains assigned identity
 
@@ -73,7 +92,7 @@ The enrollment request SHALL include the device's existing overlay prefixes and 
 
 ### Requirement: Enrollment confirmation
 
-The agent SHALL show the provider, network, CA fingerprint, assigned addresses, and groups before completing enrollment. Interactive enrollment MUST require confirmation; non-interactive enrollment MUST require an expected fingerprint.
+The agent SHALL show the provider, network, CA fingerprint, control-plane fingerprint, transfer endpoint, assigned addresses, and groups before completing enrollment. Interactive enrollment MUST require confirmation; non-interactive enrollment MUST require expected fingerprints.
 
 #### Scenario: Interactive confirmation
 
@@ -82,5 +101,5 @@ The agent SHALL show the provider, network, CA fingerprint, assigned addresses, 
 
 #### Scenario: Non-interactive fingerprint mismatch
 
-- **WHEN** a non-interactive enrollment supplies an expected fingerprint that does not match
+- **WHEN** a non-interactive enrollment supplies an expected control-plane or CA fingerprint that does not match
 - **THEN** the agent aborts before sending the token
