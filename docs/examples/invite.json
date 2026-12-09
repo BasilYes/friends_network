@@ -1,0 +1,23 @@
+{
+  "api_version": "1",
+  "token": "Kf3v9Yq2mW1s8Tz4bR6cL0pN",
+  "provider_id": "pr_3f9a1c2d4e5f60718293a4b5",
+  "provider_name": "Alice",
+  "network_id": "nw_9a8b7c6d5e4f30211203f4e5",
+  "network_name": "family",
+  "control_plane_fingerprint": "sha256:2f5f0c4a8e1d6b3a9c7e0f2d4b6a8c1e3f5d7b9a0c2e4f6a8b1d3c5e7f901234",
+  "ca_fingerprint": "9f2c4e6a8b0d1f3e5a7c9b2d4f6e8a0c1b3d5f7a9c0e2b4d6f8a1c3e5b7d9f01",
+  "transfer_endpoints": [
+    {
+      "lighthouse_id": "lh_5d0f1e2a3b4c5d6e7f8091a2",
+      "address": "lh1.example.net:20001",
+      "nebula_underlay": "lh1.example.net:4242"
+    }
+  ],
+  "proposed_name": "alice-laptop",
+  "proposed_groups": ["friends"],
+  "expires_at": "2026-12-15T18:00:00Z",
+  "exposure_hints": [
+    {"service": "ssh", "port": 22, "proto": "tcp", "allow": ["friends"]}
+  ]
+}

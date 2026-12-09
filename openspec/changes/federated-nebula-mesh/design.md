@@ -139,8 +139,7 @@ membership:
   ca_bundle_pem: ...
   blocklist: [...]
 lighthouses:
-  - { overlay_ip: fd12:3456:789a::1, underlay: lh1.example:4242 }
-  - { overlay_ip: 10.73.14.1, underlay: lh1.example:4242 }
+  - { overlay_ips: [fd12:3456:789a::1, 10.73.14.1], underlay: lh1.example:4242 }
 revision: 42
 ```
 
@@ -170,10 +169,10 @@ Each membership gets:
 |---|---|
 | TUN device | `fn0`, `fn1`, ... assigned by the agent |
 | Listen port | `0` for clients; fixed for lighthouses |
-| Config directory | `/etc/friendsnet/nebula/<provider>-<network>/` |
+| Config directory | `/var/lib/friendsnet/agent/memberships/<provider>-<network>/` |
 | Cert/key files | inside that directory, mode `0600` |
 | Service | `friendsnet-nebula@<provider>-<network>.service` |
-| State | `/var/lib/friendsnet/memberships/<provider>-<network>/` |
+| State | inside the same membership directory |
 
 The agent writes files, validates with `nebula -test`, swaps atomically, and signals the instance. It does not own the Nebula process; systemd does. If the agent dies, tunnels stay up. If one instance fails, the others are unaffected.
 
@@ -289,7 +288,7 @@ Nebula has no intermediate CA chaining in `nebula-cert`; CAs are roots. Rotation
 
 ### D9. Provider implementation: Go, SQLite, embedded Nebula certificate library
 
-The provider, agent, and lighthouse are Go binaries. The provider uses SQLite with WAL, embedded migrations, `net/http` with a small router, and server-rendered HTML with htmx for the admin UI. Certificate operations use Nebula's cert package directly rather than shelling out to `nebula-cert`.
+The provider, agent, and lighthouse are Go binaries. The provider uses SQLite with WAL, embedded migrations, `net/http` with a small router, and server-rendered HTML without a separate frontend build. Certificate operations use Nebula's cert package directly rather than shelling out to `nebula-cert`.
 
 **Why:**
 
@@ -452,7 +451,7 @@ The provider runs on a private host, typically a home server or laptop. The ligh
 
 - `fnl` listens on a public claim/tunnel port for providers and a configured TCP range for device transfer ports.
 - It runs a Nebula lighthouse instance per enrolled provider/network on a fixed UDP port.
-- It can host several providers, each with distinct transfer and UDP ports.
+- It can host several providers, one `fnl` instance per provider/network, each with distinct transfer and UDP ports.
 - It can be deployed with Docker Compose or a systemd unit.
 - The operator must open the provider-facing TCP port, the transfer TCP range, and the Nebula UDP port.
 - The operator sees provider identities, connection metadata, and Nebula discovery metadata. It cannot read control-plane payloads.

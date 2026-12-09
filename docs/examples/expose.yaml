@@ -1,0 +1,21 @@
+expose:
+  - network: family
+    service: ssh
+    port: 22
+    proto: tcp
+    allow: [admin]
+  - network: family
+    service: syncthing
+    port: 22000
+    proto: tcp
+    allow: [friends]
+  - network: bob/lab
+    service: grafana
+    port: 3000
+    proto: tcp
+    allow: [lab]
+  - network: family
+    service: laptop
+    port: 8443
+    proto: tcp
+    allow: ["host:alice-phone"]

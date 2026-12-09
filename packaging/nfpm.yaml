@@ -1,0 +1,25 @@
+name: friendsnet
+arch: amd64
+platform: linux
+version: ${VERSION}
+section: net
+priority: optional
+maintainer: friendsnet
+description: Federated Nebula mesh provider, agent and lighthouse
+contents:
+  - src: dist/friendsnet-${VERSION}-linux-amd64/fnd
+    dst: /usr/local/bin/fnd
+  - src: dist/friendsnet-${VERSION}-linux-amd64/fn
+    dst: /usr/local/bin/fn
+  - src: dist/friendsnet-${VERSION}-linux-amd64/fnl
+    dst: /usr/local/bin/fnl
+  - src: deploy/systemd/friendsnet-provider.service
+    dst: /etc/systemd/system/friendsnet-provider.service
+  - src: deploy/systemd/friendsnet-agent.service
+    dst: /etc/systemd/system/friendsnet-agent.service
+  - src: deploy/systemd/friendsnet-nebula@.service
+    dst: /etc/systemd/system/friendsnet-nebula@.service
+  - src: deploy/systemd/friendsnet-lighthouse@.service
+    dst: /etc/systemd/system/friendsnet-lighthouse@.service
+  - src: deploy/systemd/friendsnet-lighthouse-nebula@.service
+    dst: /etc/systemd/system/friendsnet-lighthouse-nebula@.service

@@ -1,0 +1,46 @@
+{
+  "providers": [
+    {
+      "id": "pr_3f9a1c2d4e5f60718293a4b5",
+      "name": "Alice",
+      "network_id": "nw_9a8b7c6d5e4f30211203f4e5",
+      "network_name": "family",
+      "control_plane_fingerprint": "sha256:2f5f0c4a8e1d6b3a9c7e0f2d4b6a8c1e3f5d7b9a0c2e4f6a8b1d3c5e7f901234",
+      "ca_fingerprint": "9f2c4e6a8b0d1f3e5a7c9b2d4f6e8a0c1b3d5f7a9c0e2b4d6f8a1c3e5b7d9f01",
+      "transfer_endpoints": [
+        {"lighthouse_id": "lh_5d0f1e2a3b4c5d6e7f8091a2", "address": "lh1.example.net:20001", "nebula_underlay": "lh1.example.net:4242"}
+      ]
+    }
+  ],
+  "memberships": [
+    {
+      "key": "pr_3f9a1c2d4e5f60718293a4b5-nw_9a8b7c6d5e4f30211203f4e5",
+      "provider_id": "pr_3f9a1c2d4e5f60718293a4b5",
+      "network_id": "nw_9a8b7c6d5e4f30211203f4e5",
+      "network_name": "family",
+      "host_id": "host_7c1e2d3f4a5b6c7d8e9f0011",
+      "host_name": "alice-laptop",
+      "tun": "fn0",
+      "service": "friendsnet-nebula@pr_3f9a1c2d4e5f60718293a4b5-nw_9a8b7c6d5e4f30211203f4e5.service",
+      "revision": 42,
+      "cert_fingerprint": "4b1d7f9a2c4e6b8d0f1a3c5e7b9d2f4a6c8e0b1d3f5a7c9e2b4d6f8a0c1e3b5d",
+      "not_after": "2027-03-08T18:00:00Z",
+      "groups": ["friends"],
+      "overlay_ips": ["fd12:3456:789a::5/128", "10.73.14.5/32"],
+      "transfer_endpoint": "lh1.example.net:20001",
+      "exposure_hints": [
+        {"service": "ssh", "port": 22, "proto": "tcp", "allow": ["friends"]}
+      ]
+    }
+  ],
+  "guardrails": {
+    "allowed_ports": [],
+    "denied_ports": [25],
+    "warn_ip_forwarding": true,
+    "config_test_path": "nebula",
+    "reload_command": "systemctl reload-or-restart %s",
+    "restart_command": "systemctl restart %s",
+    "status_command": "systemctl is-active %s",
+    "expiry_warn_days": 14
+  }
+}

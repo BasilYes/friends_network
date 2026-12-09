@@ -1,0 +1,18 @@
+services:
+  lighthouse:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.fnl
+    image: friendsnet/fnl:dev
+    container_name: friendsnet-lighthouse
+    restart: unless-stopped
+    command: ["serve", "--dir", "/var/lib/friendsnet/lighthouse/lh1"]
+    network_mode: host
+    volumes:
+      - lighthouse-state:/var/lib/friendsnet/lighthouse
+    # network_mode host is used because the transfer port range and Nebula UDP
+    # ports are dynamic/configured. Open 9443/tcp, 20000-20100/tcp and 4242/udp
+    # in the host firewall.
+
+volumes:
+  lighthouse-state:

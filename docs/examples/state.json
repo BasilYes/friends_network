@@ -1,0 +1,41 @@
+{
+  "api_version": "1",
+  "provider_id": "pr_3f9a1c2d4e5f60718293a4b5",
+  "provider_name": "Alice",
+  "network_id": "nw_9a8b7c6d5e4f30211203f4e5",
+  "network_name": "family",
+  "control_plane_fingerprint": "sha256:2f5f0c4a8e1d6b3a9c7e0f2d4b6a8c1e3f5d7b9a0c2e4f6a8b1d3c5e7f901234",
+  "allowed_cidrs": ["fd12:3456:789a::/64", "10.73.14.0/24"],
+  "groups_catalog": ["admin", "family", "friends"],
+  "membership": {
+    "host_id": "host_7c1e2d3f4a5b6c7d8e9f0011",
+    "device_id": "dev_0a1b2c3d4e5f60718293a4b5",
+    "host_name": "alice-laptop",
+    "overlay_ips": ["fd12:3456:789a::5/128", "10.73.14.5/32"],
+    "groups": ["friends"],
+    "cert_pem": "-----BEGIN NEBULA CERTIFICATE V2-----\n...\n-----END NEBULA CERTIFICATE V2-----\n",
+    "ca_bundle_pem": ["-----BEGIN NEBULA CERTIFICATE V2-----\n...\n-----END NEBULA CERTIFICATE V2-----\n"],
+    "blocklist": [],
+    "cert_fingerprint": "4b1d7f9a2c4e6b8d0f1a3c5e7b9d2f4a6c8e0b1d3f5a7c9e2b4d6f8a0c1e3b5d",
+    "not_after": "2027-03-08T18:00:00Z",
+    "not_before": "2026-12-07T17:59:00Z"
+  },
+  "lighthouses": [
+    {
+      "id": "lh_5d0f1e2a3b4c5d6e7f8091a2",
+      "overlay_ips": ["fd12:3456:789a::1/128", "10.73.14.1/32"],
+      "underlay": "lh1.example.net:4242",
+      "groups": ["lighthouse"],
+      "transfer_port": 20001
+    }
+  ],
+  "transfer_endpoints": [
+    {
+      "lighthouse_id": "lh_5d0f1e2a3b4c5d6e7f8091a2",
+      "address": "lh1.example.net:20001",
+      "nebula_underlay": "lh1.example.net:4242"
+    }
+  ],
+  "hosts": ["alice-laptop", "bob-desktop"],
+  "revision": 42
+}

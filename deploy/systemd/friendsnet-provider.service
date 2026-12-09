@@ -1,0 +1,28 @@
+[Unit]
+Description=friendsnet provider (fnd)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=friendsnet
+Group=friendsnet
+ExecStart=/usr/local/bin/fnd serve --dir /var/lib/friendsnet/provider
+Restart=on-failure
+RestartSec=3
+StateDirectory=friendsnet/provider
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/friendsnet/provider
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

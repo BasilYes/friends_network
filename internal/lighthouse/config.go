@@ -1,0 +1,242 @@
+// Package lighthouse implements the public lighthouse/transfer node.
+package lighthouse
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// Config is the lighthouse instance configuration.
+type Config struct {
+	Name                string `json:"name"`
+	PublicHost          string `json:"public_host"`
+	ClaimAddr           string `json:"claim_addr"`
+	AdminAddr           string `json:"admin_addr"`
+	ClaimPort           int    `json:"claim_port"`
+	TransferPortStart   int    `json:"transfer_port_start"`
+	TransferPortEnd     int    `json:"transfer_port_end"`
+	UDPPort             int    `json:"udp_port"`
+	NebulaBin           string `json:"nebula_bin,omitempty"`
+	NebulaStartCommand  string `json:"nebula_start_command,omitempty"`
+	NebulaReloadCommand string `json:"nebula_reload_command,omitempty"`
+	NebulaStopCommand   string `json:"nebula_stop_command,omitempty"`
+	// Public endpoint limits.
+	ClaimRateLimit         int `json:"claim_rate_limit,omitempty"`
+	ClaimRateWindowSeconds int `json:"claim_rate_window_seconds,omitempty"`
+	MaxPendingClaims       int `json:"max_pending_claims,omitempty"`
+	MaxTransferConnections int `json:"max_transfer_connections,omitempty"`
+}
+
+// Paths is the lighthouse on-disk layout.
+type Paths struct {
+	Dir        string
+	ConfigPath string
+	StatePath  string
+	ConfigDir  string
+	DataDir    string
+}
+
+// Layout returns the on-disk layout for an instance directory.
+func Layout(dir string) Paths {
+	return Paths{
+		Dir:        dir,
+		ConfigPath: filepath.Join(dir, "config.json"),
+		StatePath:  filepath.Join(dir, "state.json"),
+		ConfigDir:  filepath.Join(dir, "nebula"),
+		DataDir:    filepath.Join(dir, "data"),
+	}
+}
+
+// DefaultConfig returns sane public-host defaults.
+func DefaultConfig(name, publicHost string) Config {
+	return Config{
+		Name: name, PublicHost: publicHost,
+		ClaimAddr: "0.0.0.0:9443", AdminAddr: "127.0.0.1:9444",
+		ClaimPort: 9443, TransferPortStart: 20000, TransferPortEnd: 20100,
+		UDPPort: 4242,
+	}
+}
+
+// LoadConfig loads a lighthouse config.
+func LoadConfig(path string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var c Config
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil, err
+	}
+	c.ApplyDefaults()
+	return &c, c.Validate()
+}
+
+// ApplyDefaults fills omitted values.
+func (c *Config) ApplyDefaults() {
+	if c.ClaimPort == 0 {
+		c.ClaimPort = 9443
+	}
+	if c.ClaimAddr == "" {
+		c.ClaimAddr = fmt.Sprintf("0.0.0.0:%d", c.ClaimPort)
+	}
+	if c.AdminAddr == "" {
+		c.AdminAddr = "127.0.0.1:9444"
+	}
+	if c.TransferPortStart == 0 {
+		c.TransferPortStart = 20000
+	}
+	if c.TransferPortEnd == 0 {
+		c.TransferPortEnd = 20100
+	}
+	if c.UDPPort == 0 {
+		c.UDPPort = 4242
+	}
+	if c.ClaimRateLimit == 0 {
+		c.ClaimRateLimit = 10
+	}
+	if c.ClaimRateWindowSeconds == 0 {
+		c.ClaimRateWindowSeconds = 60
+	}
+	if c.MaxPendingClaims == 0 {
+		c.MaxPendingClaims = 8
+	}
+	if c.MaxTransferConnections == 0 {
+		c.MaxTransferConnections = 128
+	}
+}
+
+// Validate checks the config invariants.
+func (c *Config) Validate() error {
+	if c.PublicHost == "" {
+		return errors.New("public host is required")
+	}
+	if c.Name == "" {
+		c.Name = "lighthouse"
+	}
+	if c.TransferPortStart < 1 || c.TransferPortEnd > 65535 || c.TransferPortStart > c.TransferPortEnd {
+		return fmt.Errorf("invalid transfer port range %d-%d", c.TransferPortStart, c.TransferPortEnd)
+	}
+	if c.UDPPort < 1 || c.UDPPort > 65535 {
+		return fmt.Errorf("invalid UDP port %d", c.UDPPort)
+	}
+	if c.ClaimPort < 1 || c.ClaimPort > 65535 {
+		return fmt.Errorf("invalid claim port %d", c.ClaimPort)
+	}
+	if c.ClaimRateLimit < 0 || c.ClaimRateWindowSeconds < 0 || c.MaxPendingClaims < 0 || c.MaxTransferConnections < 0 {
+		return errors.New("claim and transfer limits must not be negative")
+	}
+	return nil
+}
+
+// Save writes the config atomically.
+func (c *Config) Save(path string) error {
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(path, b, 0o600)
+}
+
+// ProviderBinding is the provider allowed to use this lighthouse.
+type ProviderBinding struct {
+	ProviderID              string    `json:"provider_id"`
+	ProviderName            string    `json:"provider_name"`
+	NetworkID               string    `json:"network_id"`
+	NetworkName             string    `json:"network_name"`
+	ControlPlaneFingerprint string    `json:"control_plane_fingerprint"`
+	TransferPort            int       `json:"transfer_port"`
+	TransferAddress         string    `json:"transfer_address"`
+	ApprovedAt              time.Time `json:"approved_at"`
+	ClaimID                 string    `json:"claim_id"`
+}
+
+// State is the persisted lighthouse instance state.
+type State struct {
+	InstanceID      string           `json:"instance_id"`
+	Name            string           `json:"name"`
+	IdentityPubKey  string           `json:"identity_pubkey"`
+	IdentityPrivPEM string           `json:"identity_priv_pem"`
+	NebulaPubKey    string           `json:"nebula_pubkey"`
+	NebulaPrivPEM   string           `json:"nebula_priv_pem"`
+	TLSCertPEM      string           `json:"tls_cert_pem"`
+	TLSKeyPEM       string           `json:"tls_key_pem"`
+	TLSPin          string           `json:"tls_pin"`
+	ClaimCodeHash   string           `json:"claim_code_hash,omitempty"`
+	ClaimCodeExpiry time.Time        `json:"claim_code_expiry,omitempty"`
+	Provider        *ProviderBinding `json:"provider,omitempty"`
+	Provisioned     bool             `json:"provisioned"`
+	LastProvision   time.Time        `json:"last_provision,omitempty"`
+}
+
+// LoadState loads instance state.
+func LoadState(path string) (*State, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var s State
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// SaveState writes instance state atomically with 0600 permissions.
+func SaveState(path string, s *State) error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(path, b, 0o600)
+}
+
+// Exists reports whether an instance has been initialized.
+func Exists(dir string) bool {
+	_, err := os.Stat(Layout(dir).StatePath)
+	return err == nil
+}
+
+// EnsureMissing returns nil when dir has no initialized instance.
+func EnsureMissing(dir string) error {
+	if Exists(dir) {
+		return fmt.Errorf("lighthouse instance already initialized at %s", dir)
+	}
+	if _, err := os.Stat(Layout(dir).StatePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func writeAtomic(path string, b []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(mode); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}

@@ -1,0 +1,34 @@
+# Release checklist
+
+- [x] `go test ./...` passes.
+- [x] `go vet ./...` passes.
+- [x] `scripts/smoke.sh` completes against clean temporary directories.
+- [x] `make dist` builds static `fnd`, `fn`, and `fnl` for linux/amd64 and
+      linux/arm64 and writes `SHA256SUMS`.
+- [x] Each artifact reports the expected version with `<binary> version`.
+- [x] API version is documented in `docs/api-v1.md` and advertised by the
+      provider.
+- [x] Migrations are tested up and down; a backup/restore round trip preserves
+      networks, CAs, hosts, and lighthouse registrations.
+- [x] Claim/transfer limits are exercised (single-use code, transfer port
+      conflict, connection close when provider offline, claim rate limit,
+      pending-claim limit, transfer connection limit).
+- [x] Documentation examples parse (`go test ./docs`).
+- [x] Friend quickstart command paths are exercised against temporary
+      directories by `scripts/smoke.sh`; manual fresh-hardware acceptance
+      remains a deployment sign-off step.
+- [x] Known limitations are listed (Linux v1, no mobile, no subnet router/exit
+      node, no HA provider, manual CA rotation only).
+
+## Known limitations
+
+- Linux only; macOS, Windows, and mobile agents are out of scope for v1.
+- No global directory, account system, or provider-to-provider API.
+- No subnet routers, exit nodes, or automated data-plane relays.
+- Automatic CA rotation is not performed; rotation is a staged manual action.
+- Control-plane identity rotation invalidates existing invites and requires a
+  new trusted distribution.
+- The lighthouse can deny service or observe metadata; end-to-end TLS prevents
+  it from reading or forging control-plane payloads.
+- A compromised provider can mint certificates for its own network; a compromised
+  device exposes its memberships.
