@@ -1,0 +1,55 @@
+# AGENTS.md
+
+## Repo shape
+
+- Go module `github.com/basilyes/friends_network`; three static Linux binaries:
+  - `cmd/fnd` → `fnd`: self-hosted provider (admin UI, device API, SQLite, CAs, invites, hosts, lighthouse registration).
+  - `cmd/fnl` → `fnl`: public lighthouse/transfer node (claim/tunnel listener, one public TCP port per provider, Nebula lighthouse).
+  - `cmd/fn` → `fn`: Linux device agent (local key custody, reconciliation, exposure, health).
+- Main boundaries: `internal/provider`, `internal/lighthouse`, `internal/agent` + `internal/agentconfig`; shared contracts in `internal/apiv1`, `internal/pki`, `internal/signing`, `internal/tunnel`, `internal/db`.
+- `docs/` is part of the contract, not just prose. API v1 is `docs/api-v1.md` plus `internal/apiv1/types.go`; Nebula design references are in `context/nebula.md`.
+
+## Commands
+
+```sh
+make build          # builds bin/fnd, bin/fn, bin/fnl with CGO_ENABLED=0
+make test           # go test ./... -count=1
+make test-docker    # go test ./... inside a container (nothing runs on the host)
+make test-e2e-docker # multi-container provider/lighthouse/device topology
+make test-e2e-nebula # real Nebula TUNs; two devices ping over the overlay
+make vet
+scripts/smoke.sh    # end-to-end CLI test; builds its own binaries/ports
+make dist           # linux/{amd64,arm64} tarballs + SHA256SUMS under dist/
+```
+
+- Single package/test: `go test ./internal/provider -run TestGroupChangeReissuesCertificate -count=1`.
+- Docs/example contract test: `go test ./docs`.
+- Tests use `t.TempDir`, loopback ports, and stubbed agent commands; they do not need root, TUN devices, or systemd. `scripts/smoke.sh` requires `python3` (free-port selection and invite decoding) and also avoids real Nebula/systemd networking.
+- `make test-e2e-docker` requires Docker Engine/Compose v2 and `python3`. It runs one container per simulated machine on a private bridge network, publishes no host ports, and never starts a friendsnet binary on the host. Use `KEEP_E2E_ROOT=1` to retain state and logs after a run.
+- `make test-e2e-nebula` additionally requires `/dev/net/tun` and containers with `NET_ADMIN`/`NET_RAW`. It runs real Nebula on two devices and pings over the overlay (IPv4 and IPv6), including across a provider outage. It also publishes no host ports.
+- There is no CI workflow, linter, or formatter config. Release gates are in `docs/release-checklist.md`; `make deb/rpm` requires `nfpm` to be installed separately.
+
+## Invariants to preserve
+
+- Provider state (`apiv1.State`) must stay free of device-local fields (paths, TUN, listen port, DNS, unsafe routes, hooks, firewall). Strict JSON decoding rejects unknown fields; do not add provider-controlled local fields.
+- Provider-supplied exposure hints are advisory only. `expose.yaml` is the sole source of truth for device exposure; edits go through `fn expose` or the agent's validation/render path.
+- `fn join --yes` must require both `--expected-cp` and `--expected-ca`; interactive join displays trust anchors before enrolling.
+- Provider directory contains `config.json`, `provider.db` (SQLite WAL), and `master.key`. CA/control-plane private keys are encrypted with the master key; a database-only backup is unusable. Use `fnd backup`/`fnd restore` for round trips.
+- Defaults: `FND_DIR=./data/fnd`, `FN_DIR=./data/fn`, `FNL_DIR=./data/fnl`; `FRIENDSNET_MASTER_KEY` can override the provider master key file.
+- Provider admin/device listeners default to loopback-only; device traffic reaches the provider through a provider-initiated reverse tunnel, not a Nebula route.
+- Lighthouse must keep its admin listener loopback-only; public listeners are the claim/tunnel port, transfer TCP range, and Nebula UDP port.
+
+## Schema, API, and docs changes
+
+- Add provider migrations to `internal/provider/migrations.go` with a new sequential `Version` and a working `Down`; migrations run automatically in `provider.Open`, and `TestProviderMigrationsUpAndDown` checks up/down.
+- If wire types or API behavior change, update `docs/api-v1.md` and the fixtures in `docs/examples/`. `docs/docs_test.go` parses those examples and verifies rendered exposure, so stale examples fail tests.
+- Keep API version compatibility explicit (`apiv1.Version` / advertised supported versions); incompatible agents must receive an actionable `incompatible_version` error.
+
+## Deployment notes
+
+- `make dist` outputs `dist/friendsnet-<version>-linux-<arch>/` directories and tarballs. `deploy/install.sh` defaults to `SRC=dist` and expects flat binaries there; after `make build` use `SRC=bin`, or point `SRC` at the extracted/versioned directory.
+- Provider needs no inbound public port. A public lighthouse needs claim/tunnel TCP, the configured transfer TCP range, and Nebula UDP opened in the host firewall; systemd units are in `deploy/systemd/`.
+
+## OpenSpec
+
+This repo is OpenSpec-enabled. Use the OpenSpec skills under `.agents/skills/` via the `skill` tool for planning, implementation, verification, and archive work instead of hand-editing `openspec/` specs. `openspec list --json` is the source of truth for change status.

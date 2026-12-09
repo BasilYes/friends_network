@@ -53,6 +53,17 @@ func TestCACreateEncryptAndSign(t *testing.T) {
 	if len(parsed.Networks()) != 2 {
 		t.Fatalf("networks = %v", parsed.Networks())
 	}
+	// Nebula intersects these prefixes during the handshake. A host cert that
+	// kept /32 and /128 would never share a VPN network with a peer.
+	for _, n := range parsed.Networks() {
+		wantBits := 64
+		if n.Addr().Is4() {
+			wantBits = 24
+		}
+		if n.Bits() != wantBits {
+			t.Fatalf("host network %s has /%d, want /%d", n, n.Bits(), wantBits)
+		}
+	}
 	if hc.Fingerprint == "" || parsed.IsCA() {
 		t.Fatalf("bad cert: %+v", hc)
 	}

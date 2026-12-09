@@ -1,0 +1,57 @@
+#!/bin/sh
+# Minimal container-local supervisor for the lighthouse Nebula instance. fnl
+# invokes this through nebula_start_command/nebula_reload_command and provides
+# FNL_DIR/FNL_CONFIG in the environment.
+set -eu
+
+action=${1:?usage: lighthouse-nebula start|reload|stop}
+dir=${FNL_DIR:-/state/lighthouse}
+cfg=${FNL_CONFIG:-$dir/nebula/config.yml}
+pidfile=$dir/nebula.pid
+log=$dir/nebula.log
+
+running() {
+  [ -f "$pidfile" ] || return 1
+  pid=$(cat "$pidfile" 2>/dev/null || true)
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null
+}
+
+start() {
+  if running; then
+    return 0
+  fi
+  rm -f "$pidfile"
+  nohup nebula -config "$cfg" >>"$log" 2>&1 &
+  echo $! >"$pidfile"
+  sleep 1
+  if running; then
+    return 0
+  fi
+  echo "lighthouse nebula failed to start; last log lines:" >&2
+  tail -n 20 "$log" >&2 || true
+  return 1
+}
+
+case "$action" in
+  start)
+    start
+    ;;
+  reload)
+    if running; then
+      kill -HUP "$pid" 2>/dev/null || start
+    else
+      start
+    fi
+    ;;
+  stop)
+    if running; then
+      kill "$pid" 2>/dev/null || true
+    fi
+    rm -f "$pidfile"
+    ;;
+  *)
+    echo "usage: lighthouse-nebula start|reload|stop" >&2
+    exit 2
+    ;;
+esac

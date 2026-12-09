@@ -141,8 +141,12 @@ func UnlockCA(certPEM string, keyEnc, master []byte) (*CA, error) {
 		Fingerprint: fp, NotBefore: c.NotBefore(), NotAfter: c.NotAfter()}, nil
 }
 
-// Sign issues a host certificate. addresses are the overlay addresses; the
-// certificate stores them as full-length prefixes.
+// Sign issues a host certificate. addresses are the overlay host addresses.
+// Nebula decides whether two peers share a VPN network by intersecting the
+// certificate network prefixes, so the stored host address is widened to the
+// containing CA network (for example 10.73.14.5/32 becomes 10.73.14.5/24).
+// Keeping /32 and /128 here would make every handshake fail with "no
+// vpnNetworks in common" even though the peers are in the same overlay.
 func (ca *CA) Sign(name string, addresses []netip.Prefix, groups []string, publicKey []byte, notBefore, notAfter time.Time) (*HostCert, error) {
 	if time.Now().After(ca.NotAfter) {
 		return nil, fmt.Errorf("%w: %s expired at %s", ErrExpiredCA, ca.Cert.Name(), ca.NotAfter.UTC().Format(time.RFC3339))
@@ -150,10 +154,20 @@ func (ca *CA) Sign(name string, addresses []netip.Prefix, groups []string, publi
 	if notAfter.After(ca.NotAfter) {
 		notAfter = ca.NotAfter
 	}
+	networks := make([]netip.Prefix, len(addresses))
+	for i, a := range addresses {
+		networks[i] = a
+		for _, n := range ca.Cert.Networks() {
+			if n.Contains(a.Addr()) {
+				networks[i] = netip.PrefixFrom(a.Addr(), n.Bits())
+				break
+			}
+		}
+	}
 	tbs := &nebula.TBSCertificate{
 		Version:   nebula.Version2,
 		Name:      name,
-		Networks:  addresses,
+		Networks:  networks,
 		Groups:    groups,
 		IsCA:      false,
 		NotBefore: notBefore,

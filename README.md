@@ -12,7 +12,10 @@ exposure policy.
 - [`docs/exposure.md`](docs/exposure.md) — device-owned firewall exposure
 - [`docs/certificate-lifecycle.md`](docs/certificate-lifecycle.md) — renewal, rotation, revocation
 - [`docs/deployment.md`](docs/deployment.md) — provider-at-home and lighthouse hosting
+- [`docs/integration-tests.md`](docs/integration-tests.md) — full-path test catalog and coverage gaps
 - [`docs/release-checklist.md`](docs/release-checklist.md) — release gates
 
-Build with `make build`, test with `make test`, and build release artifacts with
-`make dist`.
+Build with `make build`, test with `make test` (or `make test-docker` to keep
+all test processes in a container), run the multi-machine Docker topology with
+`make test-e2e-docker`, run the real-Nebula ping test with
+`make test-e2e-nebula`, and build release artifacts with `make dist`.

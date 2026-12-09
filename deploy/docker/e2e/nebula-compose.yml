@@ -1,0 +1,74 @@
+# Real-Nebula data-plane topology. Containers need NET_ADMIN and /dev/net/tun
+# so the agents can create their TUN devices. The lighthouse disables its TUN
+# (it is discovery/transfer only) but still runs a real Nebula process.
+#
+# No host ports are published and no friendsnet process runs on the host.
+services:
+  lh:
+    image: ${E2E_IMAGE:-friendsnet/e2e:local}
+    user: "0:0"
+    command: ["fnl", "serve", "--dir", "/state/lighthouse"]
+    environment:
+      FNL_DIR: /state/lighthouse
+    volumes:
+      - ${E2E_ROOT}/lh:/state/lighthouse
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9444/status"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+      start_period: 1s
+
+  prov:
+    image: ${E2E_IMAGE:-friendsnet/e2e:local}
+    user: "0:0"
+    command: ["fnd", "serve", "--dir", "/state/provider"]
+    environment:
+      FND_DIR: /state/provider
+    volumes:
+      - ${E2E_ROOT}/prov:/state/provider
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8444/login"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+      start_period: 1s
+
+  dev-a:
+    image: ${E2E_IMAGE:-friendsnet/e2e:local}
+    user: "0:0"
+    command: ["sleep", "infinity"]
+    environment:
+      FN_DIR: /state/agent
+    volumes:
+      - ${E2E_ROOT}/dev-a:/state/agent
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      net.ipv4.conf.all.rp_filter: "0"
+      net.ipv4.conf.default.rp_filter: "0"
+
+  dev-b:
+    image: ${E2E_IMAGE:-friendsnet/e2e:local}
+    user: "0:0"
+    command: ["sleep", "infinity"]
+    environment:
+      FN_DIR: /state/agent
+    volumes:
+      - ${E2E_ROOT}/dev-b:/state/agent
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      net.ipv4.conf.all.rp_filter: "0"
+      net.ipv4.conf.default.rp_filter: "0"

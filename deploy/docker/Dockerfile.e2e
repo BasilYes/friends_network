@@ -1,0 +1,31 @@
+FROM golang:1.27 AS build
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/fnd ./cmd/fnd \
+    && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/fn ./cmd/fn \
+    && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/fnl ./cmd/fnl
+# Nebula's full dependency graph is not in the project's go.sum, so install the
+# pinned upstream binary separately instead of building it as a package of the
+# main module.
+RUN CGO_ENABLED=0 GOBIN=/out go install github.com/slackhq/nebula/cmd/nebula@v1.12.0
+
+FROM debian:bookworm-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl iproute2 iputils-ping \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /out/fnd /usr/local/bin/fnd
+COPY --from=build /out/fn /usr/local/bin/fn
+COPY --from=build /out/fnl /usr/local/bin/fnl
+COPY --from=build /out/nebula /usr/local/bin/nebula
+COPY deploy/docker/e2e/nebula-supervise /usr/local/bin/nebula-supervise
+COPY deploy/docker/e2e/lighthouse-nebula /usr/local/bin/lighthouse-nebula
+RUN chmod 0755 /usr/local/bin/nebula-supervise /usr/local/bin/lighthouse-nebula
+
+# Long-lived services override the command; agent containers stay idle and are
+# driven with `docker compose exec`. Nothing runs at image build time.
+CMD ["sleep", "infinity"]

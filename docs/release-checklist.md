@@ -17,6 +17,9 @@
 - [x] Friend quickstart command paths are exercised against temporary
       directories by `scripts/smoke.sh`; manual fresh-hardware acceptance
       remains a deployment sign-off step.
+- [x] A real-Nebula multi-container test enrolls two devices, creates TUN
+      interfaces, and pings them over IPv4 and IPv6, including across a
+      provider outage (`make test-e2e-nebula`).
 - [x] Known limitations are listed (Linux v1, no mobile, no subnet router/exit
       node, no HA provider, manual CA rotation only).
 

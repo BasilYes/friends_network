@@ -1,0 +1,82 @@
+#!/bin/sh
+# Minimal container-local process supervisor for the device agent. The agent
+# renders the Nebula config and calls this script as its local reload/restart
+# command; production deployments use systemd instead.
+set -eu
+
+action=${1:?usage: nebula-supervise start|reload|restart|stop|status SERVICE}
+svc=${2:?usage: nebula-supervise start|reload|restart|stop|status SERVICE}
+
+key=${svc#friendsnet-nebula@}
+key=${key%.service}
+dir=${FN_DIR:-/state/agent}/memberships/$key
+cfg=$dir/config.yml
+pidfile=$dir/nebula.pid
+log=$dir/nebula.log
+
+running() {
+  [ -f "$pidfile" ] || return 1
+  pid=$(cat "$pidfile" 2>/dev/null || true)
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null
+}
+
+start() {
+  if running; then
+    return 0
+  fi
+  rm -f "$pidfile"
+  # The exec that ran `fn join` exits after this script returns. nohup plus a
+  # background child keeps Nebula alive in the container after that exec ends.
+  nohup nebula -config "$cfg" >>"$log" 2>&1 &
+  echo $! >"$pidfile"
+  sleep 1
+  if running; then
+    return 0
+  fi
+  echo "nebula failed to start; last log lines:" >&2
+  tail -n 20 "$log" >&2 || true
+  return 1
+}
+
+stop() {
+  if running; then
+    kill "$pid" 2>/dev/null || true
+    for _ in 1 2 3 4 5; do
+      running || break
+      sleep 0.2
+    done
+  fi
+  rm -f "$pidfile"
+}
+
+case "$action" in
+  start)
+    start
+    ;;
+  reload)
+    if running; then
+      kill -HUP "$pid" 2>/dev/null || start
+    else
+      start
+    fi
+    ;;
+  restart)
+    stop
+    start
+    ;;
+  stop)
+    stop
+    ;;
+  status)
+    if running; then
+      echo active
+    else
+      echo inactive
+    fi
+    ;;
+  *)
+    echo "usage: nebula-supervise start|reload|restart|stop|status SERVICE" >&2
+    exit 2
+    ;;
+esac

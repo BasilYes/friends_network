@@ -87,7 +87,10 @@ public keys only:
 
 The response is `{"state": <State>}`. The provider signs a Nebula certificate
 version 2 and marks the invite used. A reused, revoked, or expired token is
-rejected with an error code of `used`, `forbidden`, or `expired`.
+rejected with an error code of `used`, `forbidden`, or `expired`. Host
+certificate networks carry the assigned address with the containing network
+prefix length (for example `10.73.14.5/24`), which Nebula requires for peers to
+share a VPN network; the state's display addresses remain host prefixes.
 
 ## State
 

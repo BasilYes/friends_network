@@ -5,7 +5,7 @@ BIN := bin
 DIST := dist
 ARCHES := amd64 arm64
 
-.PHONY: all build test vet dist clean install-check deb rpm
+.PHONY: all build test test-docker test-e2e-docker test-e2e-nebula vet dist clean install-check deb rpm
 
 all: build
 
@@ -17,6 +17,21 @@ build:
 
 test:
 	go test ./... -count=1
+
+# Container-only test runs. Nothing is built or executed on the host.
+test-docker:
+	docker build -f deploy/docker/Dockerfile.test -t friendsnet/test:local .
+	docker run --rm friendsnet/test:local go test ./... -count=1
+
+# Multi-container end-to-end topology: two providers, two lighthouses, and
+# three device agents on a private compose network. No host ports are used.
+test-e2e-docker:
+	./scripts/docker-e2e.sh
+
+# Real-Nebula data plane: two device containers create TUN interfaces and ping
+# each other over the overlay. Requires /dev/net/tun and NET_ADMIN.
+test-e2e-nebula:
+	./scripts/docker-e2e-nebula.sh
 
 vet:
 	go vet ./...

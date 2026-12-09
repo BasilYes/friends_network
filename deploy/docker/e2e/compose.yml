@@ -1,0 +1,93 @@
+# Multi-container integration topology. Each service models one machine:
+#   lh-*    public lighthouse / transfer node
+#   prov-*  private provider (behind "NAT": no published ports)
+#   dev-*   device agent
+# All traffic stays on the compose bridge network. No host ports are published
+# and no friendsnet process runs on the host.
+services:
+  lh-a:
+    image: ${E2E_IMAGE:-friendsnet/e2e:local}
+    user: "${E2E_UID:-0}:${E2E_GID:-0}"
+    command: ["fnl", "serve", "--dir", "/state/lighthouse"]
+    environment:
+      FNL_DIR: /state/lighthouse
+    volumes:
+      - ${E2E_ROOT}/lh-a:/state/lighthouse
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9444/status"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+      start_period: 1s
+
+  lh-b:
+    image: ${E2E_IMAGE:-friendsnet/e2e:local}
+    user: "${E2E_UID:-0}:${E2E_GID:-0}"
+    command: ["fnl", "serve", "--dir", "/state/lighthouse"]
+    environment:
+      FNL_DIR: /state/lighthouse
+    volumes:
+      - ${E2E_ROOT}/lh-b:/state/lighthouse
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9444/status"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+      start_period: 1s
+
+  prov-a:
+    image: ${E2E_IMAGE:-friendsnet/e2e:local}
+    user: "${E2E_UID:-0}:${E2E_GID:-0}"
+    command: ["fnd", "serve", "--dir", "/state/provider"]
+    environment:
+      FND_DIR: /state/provider
+    volumes:
+      - ${E2E_ROOT}/prov-a:/state/provider
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8444/login"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+      start_period: 1s
+
+  prov-b:
+    image: ${E2E_IMAGE:-friendsnet/e2e:local}
+    user: "${E2E_UID:-0}:${E2E_GID:-0}"
+    command: ["fnd", "serve", "--dir", "/state/provider"]
+    environment:
+      FND_DIR: /state/provider
+    volumes:
+      - ${E2E_ROOT}/prov-b:/state/provider
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8444/login"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+      start_period: 1s
+
+  dev-a:
+    image: ${E2E_IMAGE:-friendsnet/e2e:local}
+    user: "${E2E_UID:-0}:${E2E_GID:-0}"
+    command: ["sleep", "infinity"]
+    environment:
+      FN_DIR: /state/agent
+    volumes:
+      - ${E2E_ROOT}/dev-a:/state/agent
+
+  dev-b:
+    image: ${E2E_IMAGE:-friendsnet/e2e:local}
+    user: "${E2E_UID:-0}:${E2E_GID:-0}"
+    command: ["sleep", "infinity"]
+    environment:
+      FN_DIR: /state/agent
+    volumes:
+      - ${E2E_ROOT}/dev-b:/state/agent
+
+  dev-c:
+    image: ${E2E_IMAGE:-friendsnet/e2e:local}
+    user: "${E2E_UID:-0}:${E2E_GID:-0}"
+    command: ["sleep", "infinity"]
+    environment:
+      FN_DIR: /state/agent
+    volumes:
+      - ${E2E_ROOT}/dev-c:/state/agent
