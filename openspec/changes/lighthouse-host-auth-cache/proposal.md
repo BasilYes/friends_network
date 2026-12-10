@@ -9,7 +9,8 @@ The lighthouse should therefore become the host-facing control point: it authent
 ## What Changes
 
 - Remove the provider device API/TLS path and the lighthouse's raw provider-stream forwarding. The provider has no inbound device listener; only its local administration interface remains.
-- Make the provider a publisher. It dials each lighthouse outbound, connects on demand, stays connected while any invitation is pending, publishes revisioned per-host encrypted state and invite hashes, receives relayed invite acceptances, and can disconnect when idle.
+- Make the provider a publisher. It dials each lighthouse outbound, connects on demand, publishes revisioned per-host encrypted state, receives relayed invite acceptances, and can disconnect when idle.
+- Scope each invitation to exactly one lighthouse. The provider publishes that invite's hash only to the selected lighthouse, the invite URL carries only that transfer endpoint, and the provider keeps that tunnel connected while the invitation is pending. After enrollment, host state may still be published to every lighthouse for sync failover.
 - Keep the existing latest-only, per-host cache: one provider-signed, host-encrypted blob per host plus metadata and the invite table. The provider sends deltas while connected and a full per-host resync on every connection; the lighthouse stores no history.
 - Authenticate hosts at the lighthouse with a one-way signed preamble for `enroll` and `state` purposes. Hosts never open a provider connection.
 - Use a one-time X25519 encryption key per invite. The invite carries the public key; the provider keeps the private key until the invite expires or is consumed; the host encrypts the invitation acceptance to it, so the lighthouse relays opaque bytes and never sees the raw token or device keys in clear text.
@@ -34,7 +35,7 @@ The lighthouse should therefore become the host-facing control point: it authent
 
 ## Impact
 
-- Provider: remove the device API listener and signed request authentication; change `internal/provider/server.go`, `lighthouse.go`, `enroll.go`, `invite.go`, `lifecycle.go`, and the store/migrations for per-invite encryption keys.
+- Provider: remove the device API listener and signed request authentication; change `internal/provider/server.go`, `lighthouse.go`, `enroll.go`, `invite.go`, `lifecycle.go`, and the store/migrations for per-invite encryption keys and the selected lighthouse.
 - Lighthouse: replace raw stream forwarding with host authentication, cache reads, invite relay, observed-activity reporting, offline cache serving, and invite expiry.
 - Agent: remove provider TLS/state requests and renewal requests; add lighthouse preambles, invite-accept encryption, cache verification/decryption, provider-push renewal application, and local-only health reporting.
 - Wire types and docs: `internal/apiv1`, `docs/api-v1.md`, `docs/lighthouse.md`, `docs/agent.md`, `docs/provider.md`, `docs/certificate-lifecycle.md`, `docs/integration-tests.md`, and `docs/examples/`.

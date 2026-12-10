@@ -28,7 +28,7 @@ The provider SHALL expose a stable control-plane fingerprint and public signing 
 
 ### Requirement: Outbound transfer tunnels
 
-The provider SHALL connect outbound to each registered lighthouse and MUST NOT require the lighthouse to connect inbound. It SHALL connect on demand, remain connected while any invitation is pending, and reconnect to publish state changes and renewals. The provider MUST NOT expose a device API listener.
+The provider SHALL connect outbound to each registered lighthouse and MUST NOT require the lighthouse to connect inbound. It SHALL connect on demand, remain connected to the designated lighthouse while its invitation is pending, and reconnect to publish state changes and renewals. The provider MUST NOT expose a device API listener.
 
 #### Scenario: Provider reconnects after an address change
 
@@ -50,19 +50,24 @@ The provider SHALL connect outbound to each registered lighthouse and MUST NOT r
 - **WHEN** an invite is created, a host state changes, or a renewal is due
 - **THEN** the provider connects to the relevant lighthouses and publishes the update
 
-#### Scenario: Provider remains connected while invites are pending
+#### Scenario: Provider remains connected while an invite is pending
 
-- **WHEN** one or more invitations are valid
-- **THEN** the provider keeps an outbound tunnel to each lighthouse carrying those invites so acceptance can be relayed
+- **WHEN** an invitation is valid
+- **THEN** the provider keeps an outbound tunnel to that invitation's designated lighthouse so acceptance can be relayed
 
 ### Requirement: Invitations
 
-An administrator SHALL be able to create, list, and revoke invites. An invite MUST identify a network and MUST carry the transfer endpoint list, provider identifier, control-plane fingerprint and signing key, CA fingerprint, a fresh per-invite encryption public key, and a single-use token. It SHALL support an optional proposed host name and groups and MUST have a configurable expiry.
+An administrator SHALL be able to create, list, and revoke invites. An invite MUST identify a network and exactly one designated lighthouse, and MUST carry only that transfer endpoint, the provider identifier, control-plane fingerprint and signing key, CA fingerprint, a fresh per-invite encryption public key, and a single-use token. It SHALL support an optional proposed host name and groups and MUST have a configurable expiry.
 
 #### Scenario: Invite creation
 
 - **WHEN** an administrator creates an invite
-- **THEN** the provider returns a URL and token containing the transfer endpoint list, fingerprints, and per-invite encryption key
+- **THEN** the provider returns a URL and token containing the designated transfer endpoint, fingerprints, and per-invite encryption key
+
+#### Scenario: Invite targets one lighthouse
+
+- **WHEN** an invite is created for a network with multiple lighthouses
+- **THEN** the invite records exactly one designated lighthouse and carries only its transfer endpoint
 
 #### Scenario: Invite carries a one-time encryption key
 
@@ -121,17 +126,22 @@ The administration UI and API SHALL be loopback-only, require authentication, su
 
 ### Requirement: Invite hash publication
 
-The provider SHALL publish each usable invite's token hash and expiry to the network's lighthouses, and SHALL delete it there on revocation, expiry, or successful enrollment.
+The provider SHALL publish each usable invite's token hash and expiry only to the invitation's designated lighthouse, and SHALL delete it there on revocation, expiry, or successful enrollment.
 
 #### Scenario: Invite hash is published before use
 
 - **WHEN** an invite becomes usable
-- **THEN** the provider has published its token hash and expiry to the network's lighthouses
+- **THEN** the provider has published its token hash and expiry to the designated lighthouse
+
+#### Scenario: Other lighthouses do not receive the hash
+
+- **WHEN** an invite is created for a network with multiple lighthouses
+- **THEN** only the designated lighthouse receives the token hash
 
 #### Scenario: Revocation deletes the published hash
 
 - **WHEN** an administrator revokes an unused invite
-- **THEN** the provider deletes its hash from the lighthouses
+- **THEN** the provider deletes its hash from the designated lighthouse
 
 #### Scenario: Successful enrollment deletes the published hash
 
@@ -140,11 +150,11 @@ The provider SHALL publish each usable invite's token hash and expiry to the net
 
 ### Requirement: Invite acceptance relay handling
 
-The provider SHALL accept an invitation-relay stream from a lighthouse, decrypt the acceptance with the invite's one-time private key, validate the token and device keys, and return the initial encrypted host state or a typed rejection.
+The provider SHALL accept an invitation-relay stream from the invitation's designated lighthouse, decrypt the acceptance with the invite's one-time private key, validate the token and device keys, and return the initial encrypted host state or a typed rejection.
 
 #### Scenario: Encrypted acceptance is decrypted
 
-- **WHEN** the provider receives an invitation-relay stream
+- **WHEN** the provider receives an invitation-relay stream from the designated lighthouse
 - **THEN** it decrypts the payload with the invite's private key and validates the token and device identity
 
 #### Scenario: Initial state is returned
@@ -179,7 +189,7 @@ The provider SHALL publish provider-signed, host-encrypted per-host state over e
 #### Scenario: Reconnect publishes a per-host resync
 
 - **WHEN** the provider connects or reconnects to a lighthouse
-- **THEN** it publishes the current per-host entries and pending invites so the lighthouse converges
+- **THEN** it publishes the current per-host entries and the pending invites targeting that lighthouse so the cache converges
 
 #### Scenario: Revocation deletes the host entry
 

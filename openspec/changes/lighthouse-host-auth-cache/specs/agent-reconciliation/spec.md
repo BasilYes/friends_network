@@ -4,11 +4,11 @@
 
 ### Requirement: Transfer endpoint selection and failover
 
-The agent SHALL store the provider's advertised transfer endpoints and MUST try them in order until one serves its cached state or relays its invitation acceptance. The agent SHALL accept a newer endpoint list from state and report which endpoint is in use.
+The agent SHALL store the provider's advertised transfer endpoints and MUST try them in order for state sync until one serves its cached state. Enrollment SHALL use only the single endpoint carried in the invite. The agent SHALL accept a newer endpoint list from state and report which endpoint is in use.
 
 #### Scenario: First endpoint fails
 
-- **WHEN** the first transfer endpoint cannot serve state or relay enrollment
+- **WHEN** the first transfer endpoint cannot serve state
 - **THEN** the agent tries the next endpoint and continues when one succeeds
 
 #### Scenario: Endpoint list is updated
@@ -20,6 +20,11 @@ The agent SHALL store the provider's advertised transfer endpoints and MUST try 
 
 - **WHEN** every advertised transfer endpoint fails
 - **THEN** the agent keeps the current configuration and reports the provider as unreachable
+
+#### Scenario: Enrollment uses the designated endpoint
+
+- **WHEN** an invitation names a single lighthouse
+- **THEN** the agent uses only that endpoint for enrollment and does not fail over
 
 ### Requirement: Revisioned state
 

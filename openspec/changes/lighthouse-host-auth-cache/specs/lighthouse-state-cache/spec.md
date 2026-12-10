@@ -20,10 +20,10 @@ The lighthouse SHALL be the only host-facing control endpoint. Hosts MUST NOT co
 - **WHEN** the provider is running
 - **THEN** it exposes only its local administration interface and no device-facing API
 
-#### Scenario: Invitation acceptance goes through the lighthouse
+#### Scenario: Invitation acceptance goes through the designated lighthouse
 
 - **WHEN** a host accepts an invitation
-- **THEN** the acceptance is relayed through the lighthouse over the provider's outbound tunnel
+- **THEN** the acceptance is relayed through the single lighthouse named in the invite over the provider's outbound tunnel
 
 ### Requirement: One-way host authentication
 
@@ -128,7 +128,7 @@ The provider SHALL publish host and invite changes over the authenticated tunnel
 #### Scenario: Reconnect triggers a per-host resync
 
 - **WHEN** the provider establishes or re-establishes a tunnel
-- **THEN** it publishes the current per-host entries and pending invites so the lighthouse converges
+- **THEN** it publishes the current per-host entries and the pending invites targeting that lighthouse so the cache converges
 
 #### Scenario: Network-wide change updates every affected host
 
@@ -161,7 +161,7 @@ The lighthouse SHALL serve an authorized host its cached entry while the provide
 
 ### Requirement: Invite admission
 
-The provider SHALL publish each invite's token hash and expiry to the lighthouse. The lighthouse SHALL admit an enrollment connection only when the presented hash is published and unexpired, and MUST NOT require or store the raw invite token.
+The provider SHALL publish each invite's token hash and expiry only to the invitation's designated lighthouse. A lighthouse SHALL admit an enrollment connection only when the presented hash is published there and unexpired, and MUST NOT require or store the raw invite token.
 
 #### Scenario: Unexpired invite is admitted
 
@@ -170,8 +170,13 @@ The provider SHALL publish each invite's token hash and expiry to the lighthouse
 
 #### Scenario: Unknown invite hash is rejected
 
-- **WHEN** a joining device presents a hash that has not been published by the provider
+- **WHEN** a joining device presents a hash that has not been published to this lighthouse
 - **THEN** the lighthouse rejects the connection
+
+#### Scenario: Non-designated lighthouse rejects the invite
+
+- **WHEN** a joining device presents an invite hash at a lighthouse other than the designated one
+- **THEN** the lighthouse rejects the connection because it never received that hash
 
 #### Scenario: Expired invite is rejected
 
@@ -185,11 +190,11 @@ The provider SHALL publish each invite's token hash and expiry to the lighthouse
 
 ### Requirement: Invite acceptance relay
 
-The lighthouse SHALL relay an enrollment connection's opaque encrypted acceptance to the connected provider over a tunnel stream and return the provider's encrypted response to the host. It MUST NOT parse or store the acceptance payload.
+The designated lighthouse SHALL relay an enrollment connection's opaque encrypted acceptance to the connected provider over a tunnel stream and return the provider's encrypted response to the host. It MUST NOT parse or store the acceptance payload.
 
 #### Scenario: Acceptance is relayed to the provider
 
-- **WHEN** an admitted enrollment sends its encrypted acceptance
+- **WHEN** an admitted enrollment sends its encrypted acceptance to the designated lighthouse
 - **THEN** the lighthouse opens a provider stream and copies the acceptance without reading it
 
 #### Scenario: Provider response is returned to the host
@@ -209,11 +214,11 @@ The lighthouse SHALL relay an enrollment connection's opaque encrypted acceptanc
 
 ### Requirement: Invite confirmation and cleanup
 
-The lighthouse MUST NOT consume an invite merely by admitting a connection. It SHALL remove an invite when the provider confirms successful enrollment with the new host's initial state and an invite deletion, or when the provider explicitly deletes it. An invite rejected without a host state SHALL remain until expiry or explicit deletion.
+The designated lighthouse MUST NOT consume an invite merely by admitting a connection. It SHALL remove the invite when the provider confirms successful enrollment with the new host's initial state and an invite deletion aimed at that lighthouse, or when the provider explicitly deletes it. An invite rejected without a host state SHALL remain until expiry or explicit deletion.
 
 #### Scenario: Successful enrollment removes the invite
 
-- **WHEN** the provider publishes the new host's initial state and deletes the used invite
+- **WHEN** the provider publishes the new host's initial state and deletes the used invite from the designated lighthouse
 - **THEN** the lighthouse stores the host entry and removes the invite
 
 #### Scenario: Rejection leaves the invite until expiry

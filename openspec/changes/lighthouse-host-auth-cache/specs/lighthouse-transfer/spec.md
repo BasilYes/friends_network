@@ -16,19 +16,29 @@ A lighthouse SHALL expose a public TCP transfer endpoint that serves host state 
 - **WHEN** a provider registers with a lighthouse
 - **THEN** no inbound device port is opened on the provider's network
 
+#### Scenario: Invitation uses one lighthouse
+
+- **WHEN** an invite is created for a network with multiple lighthouses
+- **THEN** the invite carries only the designated lighthouse's transfer endpoint
+
 ### Requirement: Endpoint lists and failover
 
-A provider SHALL be able to register more than one lighthouse. The provider SHALL advertise the resulting transfer endpoint list in invites and state, and the agent SHALL try the endpoints in order until one serves state or relays enrollment.
+A provider SHALL be able to register more than one lighthouse. The provider SHALL advertise the full transfer endpoint list in state, and the agent SHALL try the endpoints in order for state sync until one serves the cache. Enrollment SHALL use only the single endpoint carried in the invite.
 
 #### Scenario: Multiple lighthouses are advertised
 
 - **WHEN** a provider registers two lighthouses
-- **THEN** invites and state contain both transfer endpoints
+- **THEN** state contains both transfer endpoints for later sync failover
 
 #### Scenario: First lighthouse fails
 
-- **WHEN** the first advertised endpoint cannot serve state or relay enrollment
+- **WHEN** the first advertised endpoint cannot serve state
 - **THEN** the agent tries the next endpoint before reporting failure
+
+#### Scenario: Enrollment stays on the designated lighthouse
+
+- **WHEN** the designated enrollment endpoint cannot relay acceptance
+- **THEN** the agent reports failure without trying a different lighthouse
 
 ### Requirement: Provider-offline behavior
 

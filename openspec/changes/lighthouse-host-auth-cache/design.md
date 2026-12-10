@@ -14,6 +14,7 @@ This change removes the provider device path. The lighthouse becomes the only ho
 - Authenticate hosts at the lighthouse with one-way signed metadata.
 - Serve provider-signed, host-encrypted state from a latest-only per-host cache.
 - Relay invitation acceptance through the provider's outbound tunnel using a one-time per-invite encryption key.
+- Scope each invitation to one designated lighthouse; only ordinary state sync may fail over.
 - Push certificate renewals from the provider without a host request.
 - Give the provider observed last-seen/revision without receiving host health details.
 - Keep the provider reachable only outbound, with a defined connection lifetime.
@@ -95,7 +96,15 @@ The invite acceptance contains the raw token, device metadata, API public key, N
 
 **Alternative considered:** a long-lived provider X25519 key in the trust anchor. Simpler, but one key compromise or one leaked ciphertext affects every invite, and it does not give the one-time property you asked for.
 
-### D5. Invitation relay uses a provider tunnel stream
+### D5. An invitation is scoped to one lighthouse
+
+Each invite SHALL name exactly one registered lighthouse. The provider selects it at invite creation, records it in the invite, publishes the invite hash only to that lighthouse, and carries only that lighthouse's transfer endpoint in the invite URL. The provider keeps that tunnel connected while the invite is valid. Other lighthouses reject the hash as unknown. After enrollment, the new host's state is still published to all lighthouses so normal sync can fail over.
+
+**Why:** a single relay point removes cross-lighthouse invite fan-out, avoids partial publication, and makes the invitation URL unambiguous. The cost is that enrollment cannot fail over to another lighthouse; the host must retry the same endpoint or obtain a new invite.
+
+**Alternative considered:** publishing an invite to every lighthouse and advertising all endpoints. Rejected for complexity and partial-failure handling.
+
+### D6. Invitation relay uses a provider tunnel stream
 
 For an `enroll` connection, the lighthouse validates the invite hash and opens one stream to the provider over the existing tunnel. The host writes a length-prefixed encrypted acceptance; the lighthouse copies it to the stream; the provider decrypts, processes, and writes a length-prefixed encrypted response; the lighthouse copies it back and closes.
 
@@ -107,11 +116,11 @@ Using a stream per invitation, rather than the single serialized control request
 
 **Alternative considered:** a new control RPC with request IDs. Viable, but more protocol work and no clear benefit over the existing stream multiplexer.
 
-### D6. Provider connection is work-driven
+### D7. Provider connection is work-driven
 
 The provider opens outbound tunnels on demand and keeps them while work is pending:
 
-- an invite is created -> connect to every target lighthouse, publish the hash, stay connected while any invite is pending;
+- an invite is created -> connect to that invite's designated lighthouse, publish the hash, and stay connected while any invite targeting that lighthouse is pending;
 - an invite is consumed, expires, or is revoked -> keep the tunnel only if other work remains;
 - a state change, renewal, or admin action occurs -> connect, publish, then return to idle when no pending work remains;
 - a periodic renewal check can connect, publish due renewals, and disconnect.
@@ -120,7 +129,7 @@ The provider may also stay connected permanently; the contract only requires it 
 
 **Why:** the provider is behind NAT and should not carry an always-on listener or needless tunnel load. The invite window is the only period where a host request needs an immediate provider response.
 
-### D7. Provider-push renewal replaces agent renewal requests
+### D8. Provider-push renewal replaces agent renewal requests
 
 The provider tracks each host certificate's `NotAfter` and, at the configured renewal threshold, re-signs the same Nebula public key, addresses, and groups. It publishes the new encrypted entry to the network's lighthouses. The agent applies the newer cached revision using the existing reload/restart rules. An expired certificate can be reissued the same way because the provider already has the host's public key and no invite is needed.
 
@@ -130,7 +139,7 @@ The agent no longer calls a renewal endpoint and no longer decides when to reque
 
 **Alternative considered:** relay a renewal request through the lighthouse. Rejected because the user specified that only invitation acceptance reaches the provider.
 
-### D8. Observed activity replaces host health reporting
+### D9. Observed activity replaces host health reporting
 
 When the lighthouse serves a host's state, it records the observation locally: device key, host ID, last fetch time, and the revision it served. It reports this to the provider over the tunnel, batching observations while the provider is disconnected. The provider updates last-seen and applied revision from these reports.
 
@@ -140,7 +149,7 @@ The provider does not receive Nebula instance state, handshake details, or agent
 
 **Alternative considered:** forward full health reports through the lighthouse. Rejected by the stated “only invite acceptance to the provider” rule.
 
-### D9. Cache updates: deltas while connected, snapshot on connect
+### D10. Cache updates: deltas while connected, snapshot on connect
 
 ```text
 Update {
@@ -154,17 +163,17 @@ Update {
 }
 ```
 
-The provider sends a full per-host snapshot on every tunnel connection and deltas while connected. Network-wide changes (blocklist, CA bundle, lighthouse list, endpoints) publish an entry for every affected host. The lighthouse applies each envelope atomically, rejects malformed or misbound updates, and keeps only the latest entry per host.
+The provider sends a full per-host snapshot on every tunnel connection and deltas while connected. A snapshot includes the pending invites targeting that lighthouse, not other lighthouses' invites. Network-wide changes (blocklist, CA bundle, lighthouse list, endpoints) publish an entry for every affected host. The lighthouse applies each envelope atomically, rejects malformed or misbound updates, and keeps only the latest entry per host.
 
-### D10. One public transfer port serves state and invitation relay
+### D11. One public transfer port serves state and invitation relay
 
 The host-facing transfer port accepts `enroll` and `state` preambles. It serves `state` even when the provider tunnel is down; it refuses `enroll` when the provider is not connected. There is no provider API forwarding and no raw TLS stream.
 
 The lighthouse can reuse the existing transfer port and frame protocol. A separate cache listener is unnecessary because the state envelope is already signed and encrypted, and the invitation acceptance is opaque ciphertext.
 
-### D11. Per-invite key storage and removal
+### D12. Per-invite key storage and removal
 
-Add invite encryption key material to the provider's invite record through a new migration: an encrypted X25519 private key and its public key. The private key is encrypted with the provider master key, like CA and control-plane material. Clear the private key when the invite is consumed, revoked, or expired.
+Add invite encryption key material and the designated lighthouse to the provider's invite record through a new migration: an encrypted X25519 private key, its public key, and the target lighthouse ID. The private key is encrypted with the provider master key, like CA and control-plane material. Clear the private key when the invite is consumed, revoked, or expired.
 
 **Why:** the key is server-side state that must survive a restart while the invite is valid, but must not remain after the invite is no longer usable.
 
@@ -177,13 +186,14 @@ Add invite encryption key material to the provider's invite record through a new
 - **Missed deltas or lighthouse restart** -> the per-connection snapshot and revision guard restore convergence; a malformed update leaves the previous cache intact.
 - **Large snapshots** -> batch per-host entries and respect the tunnel frame limit; do not silently truncate. Add chunking if the expected network size exceeds one frame.
 - **Per-invite key loss** -> the provider cannot decrypt acceptance for that invite. Treat it as an unusable invite and require a new one; never fall back to plaintext.
-- **Invites across multiple lighthouses** -> publish to all target lighthouses and keep the provider connected while any invite is pending. If an endpoint cannot be warned, fail the invite or advertise only warned endpoints.
+- **Invite target lighthouse unavailable** -> the invite cannot be published or used, and no other lighthouse knows its hash. Fail invite creation or keep the invite unusable until the designated endpoint returns. The host retries the same endpoint or obtains a new invite.
+- **Invite scope limits enrollment failover** -> only ordinary state sync can fail over across lighthouses. Enrollment is deliberately pinned to one endpoint for simplicity.
 - **Removed provider API** -> existing agents and tests that call the device API fail; this is a deliberate breaking change. The migration plan stages removal.
 
 ## Migration Plan
 
 1. Add wire types, host preamble, per-invite key material, envelope crypto, and provider-push renewal helpers with tests.
-2. Add provider update publication, invitation key generation, invite acceptance relay, and observed-activity ingestion while keeping the old device API temporarily.
+2. Add provider update publication, invitation target selection and key generation, invite acceptance relay, and observed-activity ingestion while keeping the old device API temporarily.
 3. Add the lighthouse cache, host auth, invite relay, offline serving, and observation reporting. Keep raw provider forwarding behind a temporary compatibility switch.
 4. Move the agent to cache-only sync and invite acceptance; remove provider state/renew/health requests.
 5. Disable and remove the provider device API and raw forwarding once the new path is verified.
