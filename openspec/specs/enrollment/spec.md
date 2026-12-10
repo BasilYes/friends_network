@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines how a device proves possession of its keys, redeems an invitation through a lighthouse transfer endpoint, and obtains a host certificate and network state from a provider.
+Defines how a device proves possession of its keys, redeems an invitation through a lighthouse relay, and obtains a host certificate and network state from the provider's encrypted initial state.
 
 ## Requirements
 

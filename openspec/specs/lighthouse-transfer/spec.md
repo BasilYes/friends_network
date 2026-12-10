@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the public lighthouse as a stable transfer point for control-plane traffic between providers and devices, using provider-initiated reverse tunnels and end-to-end encryption.
+Defines the public lighthouse as the host-facing state and invitation-relay endpoint, using provider-initiated reverse tunnels for publication and encrypted per-host state instead of a provider device path.
 
 ## Requirements
 

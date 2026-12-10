@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the provider server's local-first initialization, control-plane identity, outbound lighthouse tunnels, networks, CAs, invitations, host inventory, lighthouse provisioning, audit, authentication, and API versioning.
+Defines the provider server's local-first initialization, control-plane identity, outbound lighthouse tunnels, publish-only state and invite relay, networks, CAs, invitations, host inventory, lighthouse provisioning, audit, administration authentication, and API versioning.
 
 ## Requirements
 

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines how the agent authenticates to providers, reaches them through lighthouse transfer endpoints, polls desired state, applies it atomically, supervises per-membership Nebula instances, and reports health.
+Defines how the agent authenticates to lighthouses, retrieves provider-published encrypted state, applies it atomically, supervises per-membership Nebula instances, and keeps detailed health local.
 
 ## Requirements
 
