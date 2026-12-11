@@ -6,37 +6,13 @@ Defines how the agent authenticates to lighthouses, retrieves provider-published
 
 ## Requirements
 
-### Requirement: Signed state requests
-
-The agent SHALL authenticate every provider request with an Ed25519 signature bound to the provider identifier, method, path, body hash, and timestamp. The provider MUST reject invalid signatures and stale or replayed requests, and changing transfer endpoints MUST NOT invalidate a valid provider identity.
-
-#### Scenario: Valid signature is accepted
-
-- **WHEN** the agent sends a correctly signed request to its provider through a transfer endpoint
-- **THEN** the provider accepts the request
-
-#### Scenario: Wrong provider is rejected
-
-- **WHEN** a signature made for one provider is replayed to another provider
-- **THEN** the second provider rejects the request
-
-#### Scenario: Lighthouse change does not break the signature
-
-- **WHEN** the same provider is reached through a different lighthouse transfer endpoint
-- **THEN** the existing provider-bound signature remains valid
-
-#### Scenario: Stale request is rejected
-
-- **WHEN** a request timestamp is outside the allowed clock skew
-- **THEN** the provider rejects the request
-
 ### Requirement: Transfer endpoint selection and failover
 
-The agent SHALL store the provider's advertised transfer endpoints and MUST try them in order until one reaches the provider. The agent SHALL accept a newer endpoint list from state and report which endpoint is in use.
+The agent SHALL store the provider's advertised transfer endpoints and MUST try them in order for state sync until one serves its cached state. Enrollment SHALL use only the single endpoint carried in the invite. The agent SHALL accept a newer endpoint list from state and report which endpoint is in use.
 
 #### Scenario: First endpoint fails
 
-- **WHEN** the first transfer endpoint is unreachable
+- **WHEN** the first transfer endpoint cannot serve state
 - **THEN** the agent tries the next endpoint and continues when one succeeds
 
 #### Scenario: Endpoint list is updated
@@ -49,9 +25,14 @@ The agent SHALL store the provider's advertised transfer endpoints and MUST try 
 - **WHEN** every advertised transfer endpoint fails
 - **THEN** the agent keeps the current configuration and reports the provider as unreachable
 
+#### Scenario: Enrollment uses the designated endpoint
+
+- **WHEN** an invitation names a single lighthouse
+- **THEN** the agent uses only that endpoint for enrollment and does not fail over
+
 ### Requirement: Revisioned state
 
-Provider state SHALL include a monotonically increasing revision. The agent MUST ignore a state revision older than the last applied revision and MUST apply a newer revision only after validation.
+Provider-published state SHALL include a monotonically increasing revision. The agent MUST ignore a state revision older than the last applied revision and MUST apply a newer revision only after verifying its provider signature and binding.
 
 #### Scenario: Stale revision is ignored
 
@@ -91,23 +72,9 @@ The agent SHALL run one Nebula instance per membership with a unique local TUN d
 - **WHEN** one Nebula instance fails
 - **THEN** the other instances continue running and the agent reports the failure
 
-### Requirement: Health reporting
-
-The agent SHALL report the applied revision, certificate fingerprint and expiry, instance state, last handshake, transfer endpoint in use, and agent version to each provider. The provider SHALL expose the last-seen time for each host.
-
-#### Scenario: Provider sees host health
-
-- **WHEN** the agent completes a poll
-- **THEN** the provider records the applied revision, certificate expiry, transfer endpoint, and last-seen time
-
-#### Scenario: Offline host is visible
-
-- **WHEN** an agent stops polling
-- **THEN** the provider marks the host as stale or offline after a configured threshold
-
 ### Requirement: Offline tolerance
 
-When every advertised transfer endpoint is unreachable, the agent SHALL keep the last known good configuration and instance running, back off retries, and MUST NOT delete local state.
+When every advertised transfer endpoint is unreachable, the agent SHALL keep the last known good configuration and instance running, back off retries, and MUST NOT delete local state. When a lighthouse is reachable but the provider is offline, the agent SHALL continue to use valid cached state.
 
 #### Scenario: Provider outage does not stop the tunnel
 
@@ -116,7 +83,7 @@ When every advertised transfer endpoint is unreachable, the agent SHALL keep the
 
 #### Scenario: Recovery resumes polling
 
-- **WHEN** a transfer endpoint reaches the provider again
+- **WHEN** a transfer endpoint is reachable again
 - **THEN** the agent resumes polling and applies any newer revision
 
 ### Requirement: Leave membership
@@ -132,3 +99,112 @@ The agent SHALL support leaving a membership by stopping and removing that insta
 
 - **WHEN** one membership is removed
 - **THEN** the remaining memberships keep running
+
+### Requirement: Signed lighthouse requests
+
+The agent SHALL authenticate every lighthouse connection with an Ed25519 signature bound to the provider, network, lighthouse, purpose, timestamp, nonce, and invite hash when enrolling. The lighthouse MUST reject invalid, stale, replayed, or wrong-audience requests.
+
+#### Scenario: Valid state request is accepted
+
+- **WHEN** the agent requests its cached state from the lighthouse with a valid signature
+- **THEN** the lighthouse serves the matching entry
+
+#### Scenario: Wrong lighthouse is rejected
+
+- **WHEN** a signature made for one lighthouse is replayed to another lighthouse
+- **THEN** the second lighthouse rejects the request
+
+#### Scenario: Replayed request is rejected
+
+- **WHEN** the agent reuses a nonce within the allowed clock window
+- **THEN** the lighthouse rejects the request
+
+### Requirement: Cache-first reconciliation
+
+The agent SHALL fetch its per-host state from a lighthouse cache for periodic reconciliation. It MUST verify the provider signature, provider, network, host, device-key, revision, and state-ID binding before decrypting and applying a newer revision.
+
+#### Scenario: Newer cached state is applied
+
+- **WHEN** the agent retrieves a cached entry with a valid signature, correct binding, and a newer revision
+- **THEN** it decrypts the blob, validates the state, and applies it atomically
+
+#### Scenario: Stale cached state is ignored
+
+- **WHEN** the cached revision is equal to or older than the last applied revision
+- **THEN** the agent keeps the current configuration and does not reapply the state
+
+#### Scenario: Invalid cache entry is rejected
+
+- **WHEN** the signature, provider, network, host, device key, revision, state ID, or decryption does not verify
+- **THEN** the agent rejects the entry and does not apply it
+
+#### Scenario: Cache miss is reported
+
+- **WHEN** no cached entry exists for the agent
+- **THEN** the agent reports that no state is available and keeps the current configuration
+
+### Requirement: Provider signing trust anchor
+
+The agent SHALL store the provider's control-plane signing public key from the invite trust anchor and MUST use it to verify cached state. It MUST reject cached state signed by any other key.
+
+#### Scenario: Invite carries the signing key
+
+- **WHEN** an agent joins a provider
+- **THEN** it records the provider control-plane signing public key alongside the existing fingerprint
+
+#### Scenario: Wrong signer is rejected
+
+- **WHEN** a cached blob is not signed by the trusted provider key
+- **THEN** the agent rejects it
+
+#### Scenario: Identity rotation requires a new trust anchor
+
+- **WHEN** the provider rotates its control-plane identity
+- **THEN** cached state signed by the old or an unknown key is not trusted without a new invite or trust anchor
+
+### Requirement: Provider-pushed renewal
+
+The agent MUST NOT request certificate renewal from the provider. It SHALL apply a newer cached revision that contains a renewed certificate using the existing reload or restart rules, and SHALL warn locally when expiry approaches.
+
+#### Scenario: Renewed state is applied from cache
+
+- **WHEN** the provider publishes a newer revision containing a renewed certificate
+- **THEN** the agent applies it from the lighthouse cache without sending a renewal request
+
+#### Scenario: Agent does not request renewal
+
+- **WHEN** a certificate reaches the renewal threshold
+- **THEN** the agent waits for a provider-pushed revision and continues using the current certificate meanwhile
+
+#### Scenario: Expired certificate is replaced by a pushed state
+
+- **WHEN** the provider reissues an expired certificate without an invite
+- **THEN** the agent applies the newer cached revision and recovers the instance
+
+### Requirement: No provider data path
+
+The agent MUST NOT connect to the provider for state, renewal, or health. The only host payload that may reach the provider is an invitation acceptance relayed by the lighthouse.
+
+#### Scenario: Agent never dials the provider
+
+- **WHEN** the agent reconciles, renews, or reports health
+- **THEN** it uses only a lighthouse transfer endpoint and never a provider address
+
+#### Scenario: Invitation acceptance is the only provider-bound payload
+
+- **WHEN** the agent accepts an invitation
+- **THEN** it sends the encrypted acceptance through the lighthouse and sends no other payload to the provider
+
+### Requirement: Local health and observed activity
+
+The agent SHALL keep detailed instance health locally for `fn status`. The provider SHALL receive only lighthouse-observed last-seen and applied-revision information, not host health payloads.
+
+#### Scenario: Local health remains available
+
+- **WHEN** the owner runs `fn status`
+- **THEN** instance state, certificate expiry, last handshake, and local errors are shown
+
+#### Scenario: Provider does not receive health details
+
+- **WHEN** the agent applies state or observes a failed instance
+- **THEN** it does not send instance state or handshake details to the provider
