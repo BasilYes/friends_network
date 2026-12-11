@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -235,11 +234,20 @@ func TestLighthouseOnlyEnrollmentAndObservedActivity(t *testing.T) {
 		t.Fatalf("bad join result: %+v", result)
 	}
 	// The lighthouse stores the entry by device key, not the raw token.
-	key := ids.HashToken(inv.Token)
-	_ = key
+	devicePriv, err := s.agent.Keys.DeviceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deviceKey := signing.PublicKeyHeader(devicePriv.Public().(ed25519.PublicKey))
 	cache := light.State().Cache
 	if cache == nil || len(cache.Entries) != 1 {
 		t.Fatalf("cache entries: %+v", cache)
+	}
+	if _, ok := cache.Entries[deviceKey]; !ok {
+		t.Fatalf("cache is not keyed by the device key: %+v", cache.Entries)
+	}
+	if _, ok := cache.Entries[ids.HashToken(inv.Token)]; ok {
+		t.Fatal("cache is keyed by the raw invite token hash")
 	}
 	if len(cache.Invites) != 0 {
 		t.Fatalf("invite was not deleted after enrollment: %+v", cache.Invites)
@@ -568,5 +576,3 @@ func TestWrongPinRejectedBeforeEnrollment(t *testing.T) {
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
-
-var _ = filepath.Join
