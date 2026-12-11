@@ -31,6 +31,7 @@ type Provider struct {
 	NetworkID               string                   `json:"network_id"`
 	NetworkName             string                   `json:"network_name"`
 	ControlPlaneFingerprint string                   `json:"control_plane_fingerprint"`
+	ControlPlanePublicKey   string                   `json:"control_plane_public_key"`
 	CAFingerprint           string                   `json:"ca_fingerprint"`
 	TransferEndpoints       []apiv1.TransferEndpoint `json:"transfer_endpoints"`
 }

@@ -167,7 +167,7 @@ dc run --rm --no-deps --user "$E2E_UID:$E2E_GID" lh fnl init \
   || die "lighthouse init failed: $(cat "$E2E_ROOT/lh.init.log")"
 dc run --rm --no-deps --user "$E2E_UID:$E2E_GID" prov fnd init \
   --dir /state/provider --name Alice --password password123 \
-  --admin-addr 127.0.0.1:8444 --device-addr 127.0.0.1:8443 \
+  --admin-addr 127.0.0.1:8444 \
   >"$E2E_ROOT/prov.init" 2>&1 || die "provider init failed: $(cat "$E2E_ROOT/prov.init")"
 
 # Teach the lighthouse to run the real Nebula process on provision/reload.

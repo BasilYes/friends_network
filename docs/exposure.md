@@ -76,5 +76,5 @@ network is never written into another network's config. Group rules use
 - An optional allowed-port list restricts what may be exposed.
 - Unknown groups, unknown hosts, and unsupported protocols are rejected with a
   clear error and no partial configuration is applied.
-- `fn status` lists effective rules for the owner; each provider sees only the
-  rules for its own membership via the health report.
+- `fn status` lists effective rules for the owner. Providers do not receive
+  exposure or health details; they see only lighthouse-observed activity.

@@ -1,8 +1,8 @@
 # friends_network
 
 A federated Nebula mesh: a private provider at home, a public lighthouse that
-forwards control-plane traffic, and a Linux device agent that owns its keys and
-exposure policy.
+serves cached control-plane state and relays invitation acceptance, and a Linux
+device agent that owns its keys and exposure policy.
 
 - [`docs/quickstart.md`](docs/quickstart.md) — join a network as a friend
 - [`docs/provider.md`](docs/provider.md) — run `fnd`

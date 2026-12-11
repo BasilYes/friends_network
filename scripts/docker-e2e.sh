@@ -188,11 +188,11 @@ dc run --rm --no-deps lh-b fnl init \
 
 dc run --rm --no-deps prov-a fnd init \
   --dir /state/provider --name Alice --password password123 \
-  --admin-addr 127.0.0.1:8444 --device-addr 127.0.0.1:8443 \
+  --admin-addr 127.0.0.1:8444 \
   >"$E2E_ROOT/prov-a.init" 2>&1 || die "prov-a init failed: $(cat "$E2E_ROOT/prov-a.init")"
 dc run --rm --no-deps prov-b fnd init \
   --dir /state/provider --name Bob --password password123 \
-  --admin-addr 127.0.0.1:8444 --device-addr 127.0.0.1:8443 \
+  --admin-addr 127.0.0.1:8444 \
   >"$E2E_ROOT/prov-b.init" 2>&1 || die "prov-b init failed: $(cat "$E2E_ROOT/prov-b.init")"
 
 CLAIM_A=$(grep -m1 '^friendsnet-lighthouse://' "$E2E_ROOT/lh-a.claim") || die "lh-a did not print a claim URL"
@@ -270,6 +270,7 @@ reuse_out=$(in_c prov-b fnd lighthouse claim --dir /state/provider --network lab
 # ---------------------------------------------------------------------------
 log "invites, fingerprint pinning, and enrollment"
 invite_b=$(in_c prov-a fnd invite create --dir /state/provider --network family --name laptop-b --groups friends | sed -n '1p')
+sleep 1
 read -r cp_a ca_a < <(invite_fps "$invite_b")
 [[ -n $cp_a && -n $ca_a ]] || die "could not parse invite fingerprints"
 
@@ -294,6 +295,7 @@ assert_contains "$status_b" '"transfer_endpoint": "lh-a:20000"' "dev-b used the 
 # A third device first pins the wrong control plane and proves the invite
 # survives, then enrolls correctly.
 invite_c=$(in_c prov-a fnd invite create --dir /state/provider --network family --name laptop-c --groups friends | sed -n '1p')
+sleep 1
 read -r cp_c ca_c < <(invite_fps "$invite_c")
 join_c_bad=$(in_c dev-c fn join --dir /state/agent --yes --name laptop-c \
   --expected-cp "sha256:0000000000000000000000000000000000000000000000000000000000000000" \
@@ -308,6 +310,7 @@ in_c dev-c fn join --dir /state/agent --yes --name laptop-c \
 ok "dev-c enrolled after the failed pin attempt"
 
 invite_a=$(in_c prov-a fnd invite create --dir /state/provider --network family --name laptop-a --groups friends | sed -n '1p')
+sleep 1
 read -r cp_a2 ca_a2 < <(invite_fps "$invite_a")
 in_c dev-a fn join --dir /state/agent --yes --name laptop-a \
   --expected-cp "$cp_a2" --expected-ca "$ca_a2" "$invite_a" >"$E2E_ROOT/join-a.log" 2>&1 \
@@ -315,6 +318,7 @@ in_c dev-a fn join --dir /state/agent --yes --name laptop-a \
 ok "dev-a joined provider A"
 
 invite_lab=$(in_c prov-b fnd invite create --dir /state/provider --network lab --name laptop-a-lab --groups friends | sed -n '1p')
+sleep 1
 read -r cp_b ca_b < <(invite_fps "$invite_lab")
 in_c dev-a fn join --dir /state/agent --yes --name laptop-a-lab \
   --expected-cp "$cp_b" --expected-ca "$ca_b" "$invite_lab" >"$E2E_ROOT/join-lab.log" 2>&1 \
@@ -355,13 +359,12 @@ hosts_b=$(in_c prov-b fnd host ls --dir /state/provider --network lab --json)
 assert_contains "$hosts_a" '"name": "laptop-a"' "provider A sees laptop-a"
 assert_contains "$hosts_a" '"name": "laptop-b"' "provider A sees laptop-b"
 assert_contains "$hosts_a" '"name": "laptop-c"' "provider A sees laptop-c"
-assert_contains "$hosts_a" '"effective_exposure"' "provider A receives effective exposure"
-assert_contains "$hosts_a" '"service": "ssh"' "provider A sees only its membership's ssh rule"
+assert_not_contains "$hosts_a" '"effective_exposure"' "provider A does not receive host exposure"
+assert_not_contains "$hosts_a" '"health"' "provider A does not receive host health"
+assert_not_contains "$hosts_a" '"service": "ssh"' "provider A does not receive local rules"
 assert_not_contains "$hosts_a" '"service": "grafana"' "provider A cannot see provider B's rule"
 assert_contains "$hosts_b" '"name": "laptop-a-lab"' "provider B sees the lab host"
 assert_not_contains "$hosts_b" '"name": "laptop-b"' "provider B does not see provider A's host"
-assert_contains "$hosts_b" '"service": "grafana"' "provider B sees its membership's grafana rule"
-assert_not_contains "$hosts_b" '"service": "ssh"' "provider B cannot see provider A's rule"
 
 # Files on the device volumes prove the rendered rules are membership-scoped.
 configs_a=$(find "$E2E_ROOT/dev-a/memberships" -name config.yml -type f)
@@ -373,9 +376,17 @@ lab_cfg=$(grep -rl 'port: 3000' "$E2E_ROOT/dev-a/memberships" 2>/dev/null || tru
 [[ -n $lab_cfg ]] && assert_not_contains "$(cat "$lab_cfg")" "port: 22" "lab config has no ssh rule"
 
 # ---------------------------------------------------------------------------
-log "transfer boundary: only the device API is reachable"
-assert_eq "$(in_c dev-a curl -k -s -o /dev/null -w '%{http_code}' --max-time 10 https://lh-a:20000/admin)" "404" "admin path is unreachable through the transfer port"
-assert_eq "$(in_c dev-a curl -k -s -o /dev/null -w '%{http_code}' --max-time 10 https://lh-a:20000/v1/ping)" "200" "device API is reachable through the transfer port"
+log "transfer boundary: host protocol only, no provider device API"
+if in_c dev-a curl -s --max-time 2 http://lh-a:20000/ >/dev/null 2>&1; then
+  bad "transfer port answered a plain HTTP request"
+else
+  ok "transfer port does not speak HTTP"
+fi
+if in_c dev-a curl -s --max-time 2 http://prov-a:8443/ >/dev/null 2>&1; then
+  bad "provider exposes a device listener"
+else
+  ok "provider has no reachable device listener"
+fi
 token_a=$(invite_token "$invite_a")
 if grep -rq --binary-files=text -- "$token_a" "$E2E_ROOT/lh-a" 2>/dev/null; then
   bad "lighthouse state does not contain the enrollment token"
@@ -387,7 +398,7 @@ fi
 log "provider offline tolerance and recovery"
 dc stop prov-a >/dev/null
 offline=$(in_c dev-a fn sync --dir /state/agent)
-assert_contains "$offline" "provider unreachable" "dev-a reports the stopped provider unreachable"
+assert_not_contains "$offline" "provider unreachable" "dev-a reads cached state while provider A is offline"
 offline_status=$(in_c dev-a fn status --dir /state/agent --json)
 assert_contains "$offline_status" '"network": "family"' "last-known-good family state retained offline"
 assert_contains "$offline_status" '"network": "lab"' "dev-a still reaches provider B while A is down"
@@ -461,7 +472,7 @@ in_c prov-a fnd host revoke --dir /state/provider --id "$host_b_id" >/dev/null
 hosts_a=$(in_c prov-a fnd host ls --dir /state/provider --network family --json)
 assert_contains "$hosts_a" '"revoked_at"' "provider A records the revocation"
 revoked_b=$(in_c dev-b fn sync --dir /state/agent 2>&1 || true)
-assert_contains "$revoked_b" "provider unreachable" "revoked device cannot fetch state"
+assert_contains "$revoked_b" "not_found" "revoked device cannot fetch state"
 # The peer device must receive the revoked fingerprint in its blocklist.
 in_c dev-a fn sync --dir /state/agent >/dev/null
 blocklists=$(find "$E2E_ROOT/dev-a/memberships" -name blocklist.txt -type f)

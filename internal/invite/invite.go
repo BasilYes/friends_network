@@ -68,12 +68,18 @@ func Validate(inv *apiv1.Invite, now time.Time) error {
 	if inv.ControlPlaneFingerprint == "" || inv.CAFingerprint == "" {
 		return errors.New("invite is missing a trust fingerprint")
 	}
-	if len(inv.TransferEndpoints) == 0 {
-		return errors.New("invite has no transfer endpoints")
+	if inv.ControlPlanePublicKey == "" {
+		return errors.New("invite is missing the provider signing key")
+	}
+	if inv.InviteEncryptionPublicKey == "" {
+		return errors.New("invite is missing its one-time encryption key")
+	}
+	if len(inv.TransferEndpoints) != 1 {
+		return errors.New("invite must name exactly one lighthouse")
 	}
 	for _, ep := range inv.TransferEndpoints {
-		if ep.Address == "" {
-			return errors.New("invite has an empty transfer endpoint")
+		if ep.Address == "" || ep.LighthouseID == "" {
+			return errors.New("invite has an incomplete transfer endpoint")
 		}
 	}
 	if !inv.ExpiresAt.IsZero() && now.After(inv.ExpiresAt) {

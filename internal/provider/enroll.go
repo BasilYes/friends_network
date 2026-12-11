@@ -123,11 +123,15 @@ func (s *Service) Enroll(ctx context.Context, req apiv1.EnrollmentRequest) (*api
 		if ok, err := s.store.MarkInviteUsed(ctx, inv.ID, existing.ID); err != nil || !ok {
 			return nil, enrollErr(409, apiv1.CodeConflict, "invite could not be consumed")
 		}
+		_ = s.store.ClearInviteKey(ctx, inv.ID)
+		rev, _ := s.store.BumpRevision(ctx, n.ID)
+		n.Revision = rev
 		host, _ := s.store.GetHost(ctx, existing.ID)
 		state, err := s.BuildState(ctx, n, host)
 		if err != nil {
 			return nil, err
 		}
+		_ = s.publishNetwork(ctx, n.ID)
 		return state, nil
 	}
 	host := Host{
@@ -143,6 +147,7 @@ func (s *Service) Enroll(ctx context.Context, req apiv1.EnrollmentRequest) (*api
 	if err != nil || !ok {
 		return nil, enrollErr(409, apiv1.CodeConflict, "invite could not be consumed")
 	}
+	_ = s.store.ClearInviteKey(ctx, inv.ID)
 	_, _ = s.store.BumpRevision(ctx, n.ID)
 	n, _ = s.store.GetNetwork(ctx, n.ID)
 	loaded, err := s.store.GetHost(ctx, host.ID)
@@ -156,6 +161,7 @@ func (s *Service) Enroll(ctx context.Context, req apiv1.EnrollmentRequest) (*api
 	_ = s.store.Audit(ctx, "device:"+name, "host.enroll", loaded.ID, map[string]any{
 		"network": n.Name, "invite": inv.ID, "addresses": loaded.Addresses, "groups": loaded.Groups, "result": "ok",
 	})
+	_ = s.publishNetwork(ctx, n.ID)
 	return state, nil
 }
 
@@ -239,6 +245,7 @@ func (s *Service) BuildState(ctx context.Context, n *Network, host *Host) (*apiv
 		ProviderID: s.provider.ID, ProviderName: s.provider.Name,
 		NetworkID: n.ID, NetworkName: n.Name,
 		ControlPlaneFingerprint: s.provider.ControlPlaneFingerprint,
+		ControlPlanePublicKey:   s.cp.SigningPublicKey(),
 		AllowedCIDRs:            []string{n.PrefixV6, n.PrefixV4},
 		GroupsCatalog:           n.Groups,
 		Membership: apiv1.Membership{
@@ -263,68 +270,4 @@ func (s *Service) knownHosts(ctx context.Context, networkID string) []string {
 		}
 	}
 	return out
-}
-
-// StateForDevice returns the current state for an authenticated device.
-func (s *Service) StateForDevice(ctx context.Context, device *Device, networkID string) (*apiv1.State, error) {
-	n, err := s.store.GetNetwork(ctx, networkID)
-	if err != nil {
-		return nil, err
-	}
-	host, err := s.store.GetHostByDevice(ctx, networkID, device.ID)
-	if err != nil {
-		return nil, fmt.Errorf("device has no membership in network %q", n.Name)
-	}
-	if host.RevokedAt != nil {
-		return nil, fmt.Errorf("membership has been revoked")
-	}
-	return s.BuildState(ctx, n, host)
-}
-
-// Renew reissues the caller's host certificate with the same identity.
-func (s *Service) Renew(ctx context.Context, device *Device, networkID string) (*apiv1.State, error) {
-	n, err := s.store.GetNetwork(ctx, networkID)
-	if err != nil {
-		return nil, err
-	}
-	host, err := s.store.GetHostByDevice(ctx, networkID, device.ID)
-	if err != nil {
-		return nil, err
-	}
-	if host.RevokedAt != nil {
-		return nil, fmt.Errorf("membership has been revoked")
-	}
-	caRec, err := s.store.GetActiveCA(ctx, n.ID)
-	if err != nil {
-		return nil, err
-	}
-	ca, err := pki.UnlockCA(caRec.CertPEM, caRec.KeyEnc, s.master)
-	if err != nil {
-		return nil, err
-	}
-	nebPub, err := pki.ParseNebulaPublicPEM([]byte(host.NebulaPubKey))
-	if err != nil {
-		return nil, err
-	}
-	var addrs []netip.Prefix
-	for _, a := range host.Addresses {
-		p, err := netip.ParsePrefix(a)
-		if err != nil {
-			return nil, err
-		}
-		addrs = append(addrs, p)
-	}
-	now := s.Now()
-	hc, err := ca.Sign(host.Name, addrs, host.Groups, nebPub, now.Add(-time.Minute), now.Add(s.CertLifetime()))
-	if err != nil {
-		return nil, err
-	}
-	if err := s.store.UpdateHostCert(ctx, host.ID, hc.CertPEM, hc.Fingerprint, caRec.ID, host.Groups, host.Addresses, hc.NotBefore, hc.NotAfter); err != nil {
-		return nil, err
-	}
-	rev, _ := s.store.BumpRevision(ctx, n.ID)
-	n.Revision = rev
-	host, _ = s.store.GetHost(ctx, host.ID)
-	_ = s.store.Audit(ctx, "device:"+host.Name, "host.renew", host.ID, map[string]any{"network": n.Name, "not_after": hc.NotAfter})
-	return s.BuildState(ctx, n, host)
 }

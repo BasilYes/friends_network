@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"sync"
 	"time"
 
@@ -127,6 +126,26 @@ func (tm *TunnelManager) Ensure(ctx context.Context, lh LighthouseRecord) error 
 	}
 }
 
+// Publish ensures a live tunnel and sends one cache update.
+func (tm *TunnelManager) Publish(ctx context.Context, lh LighthouseRecord, up *apiv1.CacheUpdate) error {
+	if err := tm.Ensure(ctx, lh); err != nil {
+		return err
+	}
+	tm.mu.Lock()
+	pt := tm.conns[lh.ID]
+	tm.mu.Unlock()
+	if pt == nil {
+		return fmt.Errorf("tunnel was not created")
+	}
+	pt.mu.Lock()
+	mux := pt.mux
+	pt.mu.Unlock()
+	if mux == nil {
+		return fmt.Errorf("tunnel is not connected")
+	}
+	return sendCacheUpdate(mux, up)
+}
+
 // NotifyRevoke sends a revocation message without waiting for an
 // acknowledgement. It is used by the background reconciler.
 func (tm *TunnelManager) NotifyRevoke(id, reason string) bool {
@@ -239,9 +258,14 @@ func (tm *TunnelManager) session(ctx context.Context, pt *providerTunnel) error 
 	}
 	defer sess.Close()
 
+	lighthouseID := lh.ID
 	mux := tunnel.NewMux(sess.writer, nil, func(id uint64) (io.ReadWriteCloser, error) {
-		return net.DialTimeout("tcp", tm.svc.cfg.DeviceAddr, 5*time.Second)
-	}, nil)
+		conn := newRelayConn()
+		go tm.svc.handleInviteRelay(ctx, conn, lighthouseID)
+		return conn, nil
+	}, func(payload []byte) ([]byte, error) {
+		return tm.svc.handleTunnelControl(ctx, payload)
+	})
 	done := make(chan error, 1)
 	go func() { done <- mux.Run(sess.reader) }()
 	pt.mu.Lock()
@@ -287,6 +311,12 @@ func (tm *TunnelManager) session(ctx context.Context, pt *providerTunnel) error 
 		return err
 	}
 	_ = tm.svc.store.SetLighthouseStatus(ctx, lh.ID, "ready")
+	// A full per-host resync on every connection converges the cache after a
+	// missed delta or a lighthouse restart.
+	if err := tm.svc.publishSnapshot(ctx, lh, mux); err != nil {
+		sess.Close()
+		return fmt.Errorf("publish snapshot: %w", err)
+	}
 	// Signal readiness once.
 	select {
 	case pt.ready <- nil:
@@ -461,8 +491,12 @@ func (s *Service) ClaimLighthouse(ctx context.Context, networkName, link string)
 	if err != nil {
 		return nil, err
 	}
+	id := cr.LighthouseID
+	if id == "" {
+		id = newID("lh")
+	}
 	rec := LighthouseRecord{
-		ID: newID("lh"), NetworkID: n.ID, ProviderID: s.provider.ID,
+		ID: id, NetworkID: n.ID, ProviderID: s.provider.ID,
 		IdentityPubKey: cr.LighthouseIdentityKey, TLSPin: cu.PIN, TunnelAddress: addr,
 		UnderlayAddress: cr.Underlay, UDPPort: cr.UDPPort,
 		NebulaPubKey: cr.LighthouseNebulaKey, CertPEM: hc.CertPEM, NebulaIP: firstIP(addrStrings(addrs)), NebulaIPs: addrStrings(addrs),
@@ -515,6 +549,7 @@ func (s *Service) RemoveLighthouse(ctx context.Context, id string) error {
 		return err
 	}
 	_, _ = s.store.BumpRevision(ctx, lh.NetworkID)
+	_ = s.publishNetwork(ctx, lh.NetworkID)
 	_ = s.store.Audit(ctx, "admin", "lighthouse.revoke", id, map[string]any{"endpoint": lh.TransferAddress})
 	return nil
 }
@@ -597,5 +632,3 @@ func (r *byteReader) Read(p []byte) (int, error) {
 	r.i += n
 	return n, nil
 }
-
-var _ = netip.Addr{}

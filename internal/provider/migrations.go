@@ -159,4 +159,18 @@ var migrations = []db.Migration{
 			`ALTER TABLE lighthouses DROP COLUMN addresses_json`,
 		},
 	},
+	{
+		Version: 3,
+		Name:    "invite_encryption_and_lighthouse",
+		Up: []string{
+			`ALTER TABLE invites ADD COLUMN enc_priv_key BLOB`,
+			`ALTER TABLE invites ADD COLUMN enc_pub_key TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE invites ADD COLUMN lighthouse_id TEXT NOT NULL DEFAULT ''`,
+		},
+		Down: []string{
+			`ALTER TABLE invites DROP COLUMN lighthouse_id`,
+			`ALTER TABLE invites DROP COLUMN enc_pub_key`,
+			`ALTER TABLE invites DROP COLUMN enc_priv_key`,
+		},
+	},
 }

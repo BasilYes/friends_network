@@ -71,7 +71,7 @@ func newTestService(t *testing.T) *Service {
 	t.Helper()
 	dir := t.TempDir()
 	if _, err := Init(context.Background(), InitOptions{Dir: dir, ProviderName: "Alice", AdminPassword: "password123",
-		AdminAddr: "127.0.0.1:0", DeviceAddr: "127.0.0.1:0"}); err != nil {
+		AdminAddr: "127.0.0.1:0"}); err != nil {
 		t.Fatal(err)
 	}
 	svc, err := Open(context.Background(), dir)

@@ -89,6 +89,11 @@ func (i *Instance) handleControl(payload []byte) ([]byte, error) {
 			_, _ = i.revokeProvider(reason)
 		}()
 		return json.Marshal(apiv1.ProvisionResult{OK: true, Message: reason})
+	case apiv1.TunnelControlUpdate:
+		if err := i.applyUpdate(msg.Update); err != nil {
+			return json.Marshal(apiv1.ProvisionResult{OK: false, Message: err.Error()})
+		}
+		return json.Marshal(apiv1.ProvisionResult{OK: true})
 	default:
 		return json.Marshal(apiv1.ProvisionResult{OK: false, Message: "unknown control message type"})
 	}

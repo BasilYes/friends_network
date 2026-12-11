@@ -15,10 +15,10 @@ for b in fnd fn fnl; do
   CGO_ENABLED=0 go build -trimpath -o "$BIN/$b" ./cmd/$b
 done
 
-read -r PD PA PC LA TP UDP < <(python3 - <<'PY'
+read -r PA PC LA TP UDP < <(python3 - <<'PY'
 import socket
 socks=[]
-for _ in range(6):
+for _ in range(5):
     s=socket.socket(); s.bind(('127.0.0.1',0)); socks.append(s)
 print(' '.join(str(s.getsockname()[1]) for s in socks))
 for s in socks: s.close()
@@ -32,7 +32,7 @@ cat > "$FN/config.json" <<'JSON'
 JSON
 
 "$BIN/fnd" init --dir "$FND" --name Alice --password password123 \
-  --admin-addr "127.0.0.1:$PA" --device-addr "127.0.0.1:$PD" > "$ROOT/fnd-init.txt"
+  --admin-addr "127.0.0.1:$PA" > "$ROOT/fnd-init.txt"
 "$BIN/fnd" serve --dir "$FND" > "$ROOT/fnd.log" 2>&1 & PF=$!
 
 "$BIN/fnl" init --dir "$FNL" --name lh1 --public-host 127.0.0.1 \
@@ -41,7 +41,7 @@ JSON
 "$BIN/fnl" serve --dir "$FNL" > "$ROOT/fnl.log" 2>&1 & LF=$!
 
 for _ in $(seq 1 100); do
-  if (exec 3<>/dev/tcp/127.0.0.1/"$LA") 2>/dev/null && (exec 3<>/dev/tcp/127.0.0.1/"$PD") 2>/dev/null; then break; fi
+  if (exec 3<>/dev/tcp/127.0.0.1/"$LA") 2>/dev/null; then break; fi
   sleep 0.05
 done
 
@@ -67,6 +67,7 @@ sleep 3
 grep -q '"provisioned": true' "$ROOT/lh-status.json" || { echo "lighthouse not provisioned"; cat "$ROOT/lh-status.json"; exit 1; }
 
 INVITE_LINK=$("$BIN/fnd" invite create --dir "$FND" --network family --name laptop --groups friends | head -n1)
+sleep 1
 read -r INV_CP INV_CA < <(python3 - "$INVITE_LINK" <<'PY'
 import base64, json, sys
 frag = sys.argv[1].split('#', 1)[1]

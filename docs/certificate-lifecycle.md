@@ -4,18 +4,22 @@
 
 - Default host lifetime: 90 days.
 - Renewal threshold: 50 percent remaining.
-- The provider re-signs the same public key, name, addresses, and groups.
+- The provider schedules the renewal and re-signs the same public key, name,
+  addresses, and groups without a host request.
 - `NotBefore` is skewed one minute into the past; `NotAfter` is capped by the CA.
+- The provider publishes the renewed encrypted entry to every lighthouse; the
+  agent applies the newer cached revision.
 - The agent stages and validates the new certificate, swaps files, and reloads
   the instance. Existing tunnels survive when addresses and curve are unchanged;
   an address-family change triggers a restart and an interruption report.
-- Renewal travels through the same transfer endpoint as every other request.
+- No renewal request reaches the provider.
 
 ## Expiry recovery
 
-The device API key is independent of the Nebula certificate. An expired host
-certificate is reissued to an authenticated device without a new invite. This
-covers laptops that were offline longer than the certificate lifetime.
+The provider owns the host's public key and does not need a host request. An
+expired host certificate is reissued and published to the lighthouse cache
+without a new invite. This covers laptops that were offline longer than the
+certificate lifetime; they recover when they fetch the newer cached revision.
 
 ## Revocation
 
@@ -62,6 +66,7 @@ closing the transfer tunnel.
 
 ## Visibility
 
-`fnd host ls` shows expiry for every host and flags the configurable warning
-window (default 14 days). `fn status` shows each membership's certificate expiry
-and warns before it expires.
+`fnd host ls` shows expiry and lighthouse-observed last-seen time for every
+host and flags the configurable warning window (default 14 days). `fn status`
+shows each membership's certificate expiry and warns before it expires; the
+provider does not receive host health details.

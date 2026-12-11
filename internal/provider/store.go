@@ -83,20 +83,22 @@ type Device struct {
 
 // Host is a membership of a device in a network.
 type Host struct {
-	ID               string
-	NetworkID        string
-	DeviceID         string
-	Name             string
-	NebulaPubKey     string
-	CertPEM          string
-	CertFingerprint  string
-	Groups           []string
-	Addresses        []string
-	CAID             string
-	RevokedAt        *time.Time
-	CertNotBefore    time.Time
-	CertNotAfter     time.Time
-	AppliedRevision  int64
+	ID              string
+	NetworkID       string
+	DeviceID        string
+	Name            string
+	NebulaPubKey    string
+	CertPEM         string
+	CertFingerprint string
+	Groups          []string
+	Addresses       []string
+	CAID            string
+	RevokedAt       *time.Time
+	CertNotBefore   time.Time
+	CertNotAfter    time.Time
+	AppliedRevision int64
+	// HealthJSON is a legacy column retained for migration compatibility. The
+	// provider no longer accepts or stores host health payloads.
 	HealthJSON       string
 	LastSeen         time.Time
 	TransferEndpoint string
@@ -138,18 +140,23 @@ func (l LighthouseRecord) OverlayIPs() []string {
 	return nil
 }
 
-// Invite is a hashed, single-use invitation.
+// Invite is a hashed, single-use invitation. EncryptedPrivateKey is the
+// per-invite X25519 private key, encrypted with the provider master key;
+// EncryptionPublicKey is the matching raw public key in base64.
 type Invite struct {
-	ID             string
-	NetworkID      string
-	TokenHash      string
-	ExpiresAt      time.Time
-	ProposedName   string
-	ProposedGroups []string
-	UsedAt         *time.Time
-	UsedByHostID   string
-	RevokedAt      *time.Time
-	CreatedAt      time.Time
+	ID                  string
+	NetworkID           string
+	TokenHash           string
+	ExpiresAt           time.Time
+	ProposedName        string
+	ProposedGroups      []string
+	UsedAt              *time.Time
+	UsedByHostID        string
+	RevokedAt           *time.Time
+	EncryptedPrivateKey []byte
+	EncryptionPublicKey string
+	LighthouseID        string
+	CreatedAt           time.Time
 }
 
 // Audit is one audit-log record.
@@ -462,6 +469,21 @@ func (s *Store) UpsertDevice(ctx context.Context, d Device) (*Device, error) {
 	return &d, nil
 }
 
+// GetDeviceByID returns a device by ID.
+func (s *Store) GetDeviceByID(ctx context.Context, id string) (*Device, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id,provider_id,api_pubkey,name,os,arch,agent_version,created_at,last_seen FROM devices WHERE id=?`, id)
+	var d Device
+	var created, seen int64
+	if err := row.Scan(&d.ID, &d.ProviderID, &d.APIPubKey, &d.Name, &d.OS, &d.Arch, &d.AgentVersion, &created, &seen); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	d.CreatedAt, d.LastSeen = fromUnix(created), fromUnix(seen)
+	return &d, nil
+}
+
 // GetDeviceByKey returns a device by provider and API public key.
 func (s *Store) GetDeviceByKey(ctx context.Context, providerID, key string) (*Device, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id,provider_id,api_pubkey,name,os,arch,agent_version,created_at,last_seen FROM devices WHERE provider_id=? AND api_pubkey=?`, providerID, key)
@@ -555,13 +577,6 @@ func (s *Store) UpdateHostCert(ctx context.Context, hostID, certPEM, fingerprint
 // RevokeHost marks a host revoked.
 func (s *Store) RevokeHost(ctx context.Context, hostID string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE hosts SET revoked_at=?,updated_at=? WHERE id=?`, time.Now().Unix(), time.Now().Unix(), hostID)
-	return err
-}
-
-// UpdateHostHealth stores the agent's last report.
-func (s *Store) UpdateHostHealth(ctx context.Context, hostID string, revision int64, healthJSON, endpoint string, seen time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE hosts SET applied_revision=?,health_json=?,transfer_endpoint=?,last_seen=?,updated_at=? WHERE id=?`,
-		revision, healthJSON, endpoint, unix(seen), time.Now().Unix(), hostID)
 	return err
 }
 
@@ -693,19 +708,22 @@ func (s *Store) TransferEndpoints(ctx context.Context, networkID string) ([]apiv
 
 // CreateInvite inserts an invite.
 func (s *Store) CreateInvite(ctx context.Context, i Invite) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO invites(id,network_id,token_hash,expires_at,proposed_name,proposed_groups_json,created_at)
-		VALUES(?,?,?,?,?,?,?)`, i.ID, i.NetworkID, i.TokenHash, unix(i.ExpiresAt), i.ProposedName, jsonList(i.ProposedGroups), unix(i.CreatedAt))
+	_, err := s.db.ExecContext(ctx, `INSERT INTO invites(id,network_id,token_hash,expires_at,proposed_name,proposed_groups_json,created_at,enc_priv_key,enc_pub_key,lighthouse_id)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`, i.ID, i.NetworkID, i.TokenHash, unix(i.ExpiresAt), i.ProposedName, jsonList(i.ProposedGroups), unix(i.CreatedAt),
+		i.EncryptedPrivateKey, i.EncryptionPublicKey, i.LighthouseID)
 	return err
 }
 
-const inviteCols = `id,network_id,token_hash,expires_at,proposed_name,proposed_groups_json,used_at,COALESCE(used_by_host_id,''),revoked_at,created_at`
+const inviteCols = `id,network_id,token_hash,expires_at,proposed_name,proposed_groups_json,used_at,COALESCE(used_by_host_id,''),revoked_at,created_at,
+	COALESCE(enc_priv_key,X''),COALESCE(enc_pub_key,''),COALESCE(lighthouse_id,'')`
 
 func scanInvite(row interface{ Scan(...any) error }) (*Invite, error) {
 	var i Invite
 	var groups string
 	var used, revoked sql.NullInt64
 	var exp, created int64
-	if err := row.Scan(&i.ID, &i.NetworkID, &i.TokenHash, &exp, &i.ProposedName, &groups, &used, &i.UsedByHostID, &revoked, &created); err != nil {
+	if err := row.Scan(&i.ID, &i.NetworkID, &i.TokenHash, &exp, &i.ProposedName, &groups, &used, &i.UsedByHostID, &revoked, &created,
+		&i.EncryptedPrivateKey, &i.EncryptionPublicKey, &i.LighthouseID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -715,6 +733,64 @@ func scanInvite(row interface{ Scan(...any) error }) (*Invite, error) {
 	i.ExpiresAt, i.CreatedAt = fromUnix(exp), fromUnix(created)
 	i.UsedAt, i.RevokedAt = ptrTime(used), ptrTime(revoked)
 	return &i, nil
+}
+
+// ListUsableInvites returns unexpired, unused, unrevoked invites for a
+// lighthouse. An empty lighthouseID returns invites for every lighthouse.
+func (s *Store) ListUsableInvites(ctx context.Context, networkID, lighthouseID string) ([]Invite, error) {
+	q := `SELECT ` + inviteCols + ` FROM invites WHERE network_id=? AND used_at IS NULL AND revoked_at IS NULL AND expires_at>?`
+	args := []any{networkID, time.Now().Unix()}
+	if lighthouseID != "" {
+		q += ` AND lighthouse_id=?`
+		args = append(args, lighthouseID)
+	}
+	q += ` ORDER BY created_at`
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Invite
+	for rows.Next() {
+		i, err := scanInvite(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *i)
+	}
+	return out, rows.Err()
+}
+
+// ClearInviteKey discards the per-invite decryption key.
+func (s *Store) ClearInviteKey(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE invites SET enc_priv_key=NULL,enc_pub_key='' WHERE id=?`, id)
+	return err
+}
+
+// ClearExpiredInviteKeys discards keys for terminal invites in a network:
+// consumed, revoked, or expired. It reports whether anything changed.
+func (s *Store) ClearExpiredInviteKeys(ctx context.Context, networkID string, now time.Time) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE invites SET enc_priv_key=NULL,enc_pub_key=''
+		WHERE network_id=? AND (used_at IS NOT NULL OR revoked_at IS NOT NULL OR expires_at<=?)
+		AND enc_priv_key IS NOT NULL`, networkID, now.Unix())
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// UpdateHostObservation records lighthouse-observed activity. It never stores
+// host health details.
+func (s *Store) UpdateHostObservation(ctx context.Context, hostID string, revision int64, endpoint string, seen time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE hosts SET applied_revision=?,transfer_endpoint=CASE WHEN ?='' THEN transfer_endpoint ELSE ? END,last_seen=?,updated_at=? WHERE id=?`,
+		revision, endpoint, endpoint, unix(seen), time.Now().Unix(), hostID)
+	return err
+}
+
+// GetInviteByID returns an invite by ID.
+func (s *Store) GetInviteByID(ctx context.Context, id string) (*Invite, error) {
+	return scanInvite(s.db.QueryRowContext(ctx, `SELECT `+inviteCols+` FROM invites WHERE id=?`, id))
 }
 
 // GetInviteByHash returns an invite by token hash.
@@ -842,7 +918,8 @@ func (s *Store) UpdateProviderControlPlane(ctx context.Context, id, certPEM stri
 
 // RevokeUnusedInvites revokes every unused invite across the provider.
 func (s *Store) RevokeUnusedInvites(ctx context.Context, providerID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE invites SET revoked_at=? WHERE used_at IS NULL AND revoked_at IS NULL
+	_, err := s.db.ExecContext(ctx, `UPDATE invites SET revoked_at=?,enc_priv_key=NULL,enc_pub_key=''
+		WHERE used_at IS NULL AND revoked_at IS NULL
 		AND network_id IN (SELECT id FROM networks WHERE provider_id=?)`, time.Now().Unix(), providerID)
 	return err
 }

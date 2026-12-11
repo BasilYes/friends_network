@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/basilyes/friends_network/internal/apiv1"
 )
 
 // Config is the lighthouse instance configuration.
@@ -155,6 +157,20 @@ type ProviderBinding struct {
 	ClaimID                 string    `json:"claim_id"`
 }
 
+// CacheInvite is a published invite hash and its expiry.
+type CacheInvite struct {
+	TokenHash string    `json:"token_hash"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// Cache is the latest-only host cache, invite table and observations.
+type Cache struct {
+	Revision     int64                            `json:"revision"`
+	Entries      map[string]apiv1.HostEntry       `json:"entries,omitempty"`
+	Invites      map[string]CacheInvite           `json:"invites,omitempty"`
+	Observations map[string]apiv1.HostObservation `json:"observations,omitempty"`
+}
+
 // State is the persisted lighthouse instance state.
 type State struct {
 	InstanceID      string           `json:"instance_id"`
@@ -171,6 +187,7 @@ type State struct {
 	Provider        *ProviderBinding `json:"provider,omitempty"`
 	Provisioned     bool             `json:"provisioned"`
 	LastProvision   time.Time        `json:"last_provision,omitempty"`
+	Cache           *Cache           `json:"cache,omitempty"`
 }
 
 // LoadState loads instance state.

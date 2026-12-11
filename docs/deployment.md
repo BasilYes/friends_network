@@ -3,7 +3,7 @@
 ## Shapes
 
 1. **Private provider at home** — `fnd` on a home server or laptop behind NAT.
-   It binds admin/device APIs to loopback, makes outbound mTLS connections to
+   It binds only the admin API to loopback, makes outbound mTLS connections to
    lighthouses, and needs no public DNS, TLS terminator, Caddy, or inbound port.
 2. **Public lighthouse** — `fnl` on a VPS with a stable address. It listens for
    provider claims/tunnels, allocates one public transfer TCP port per provider,

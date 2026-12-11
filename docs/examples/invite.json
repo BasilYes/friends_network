@@ -15,9 +15,20 @@
     }
   ],
   "proposed_name": "alice-laptop",
-  "proposed_groups": ["friends"],
+  "proposed_groups": [
+    "friends"
+  ],
   "expires_at": "2026-12-15T18:00:00Z",
   "exposure_hints": [
-    {"service": "ssh", "port": 22, "proto": "tcp", "allow": ["friends"]}
-  ]
+    {
+      "service": "ssh",
+      "port": 22,
+      "proto": "tcp",
+      "allow": [
+        "friends"
+      ]
+    }
+  ],
+  "control_plane_public_key": "base64-ed25519-provider-signing-key",
+  "invite_encryption_public_key": "base64-x25519-one-time-public-key"
 }

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/basilyes/friends_network/internal/agentconfig"
 	"github.com/basilyes/friends_network/internal/apiv1"
-	"github.com/basilyes/friends_network/internal/version"
 )
 
 // SyncResult reports reconciliation for one membership.
@@ -23,13 +23,13 @@ type SyncResult struct {
 	Network     string
 	Revision    int64
 	Applied     bool
-	Renewed     bool
 	Unreachable bool
 	Error       string
 	Endpoint    string
 }
 
-// Sync reconciles every membership (or one when key is non-empty).
+// Sync reconciles every membership (or one when key is non-empty) from the
+// lighthouse cache. It never contacts the provider.
 func (a *Agent) Sync(ctx context.Context, key string) []SyncResult {
 	var out []SyncResult
 	for i := range a.Cfg.Memberships {
@@ -57,16 +57,29 @@ func (a *Agent) syncOne(ctx context.Context, m *agentconfig.Membership) SyncResu
 		res.Error = err.Error()
 		return res
 	}
-	client := &ProviderClient{ProviderID: p.ID, PIN: p.ControlPlaneFingerprint, Endpoints: p.TransferEndpoints, DeviceKey: deviceKey, Timeout: 30 * time.Second}
-	state, err := client.FetchState(ctx, m.NetworkID)
+	nebulaPriv, err := a.Keys.MembershipPrivateKeyBytes(m.Key)
 	if err != nil {
-		res.Unreachable = true
 		res.Error = err.Error()
+		return res
+	}
+	client := &LighthouseClient{
+		ProviderID: p.ID, NetworkID: p.NetworkID, ControlPlanePublicKey: p.ControlPlanePublicKey,
+		Endpoints: p.TransferEndpoints, DeviceKey: deviceKey, NebulaPrivateKey: nebulaPriv,
+		Timeout: 30 * time.Second,
+	}
+	_, state, err := client.FetchState(ctx)
+	if err != nil {
+		var apiErr *apiv1.ErrorResponse
+		if errors.As(err, &apiErr) {
+			res.Error = err.Error()
+		} else {
+			res.Unreachable = true
+			res.Error = err.Error()
+		}
 		return res
 	}
 	res.Endpoint = client.UsedEndpoint
 	m.TransferEndpoint = client.UsedEndpoint
-	// Apply a newer revision.
 	if state.Revision > m.Revision {
 		if err := a.Apply(ctx, *p, m, state); err != nil {
 			res.Error = err.Error()
@@ -75,45 +88,16 @@ func (a *Agent) syncOne(ctx context.Context, m *agentconfig.Membership) SyncResu
 		res.Applied = true
 		res.Revision = state.Revision
 	}
-	// Renew when at or below half of the certificate lifetime.
-	notBefore := state.Membership.NotBefore
-	notAfter := state.Membership.NotAfter
-	now := a.Now()
-	if NeedsRenewal(notBefore, notAfter, now) {
-		if renewed, err := client.Renew(ctx, m.NetworkID, now.After(notAfter)); err == nil {
-			if err := a.Apply(ctx, *p, m, renewed); err != nil {
-				res.Error = err.Error()
-				return res
-			}
-			state = renewed
-			res.Renewed = true
-			res.Applied = true
-			res.Revision = renewed.Revision
-		}
-	}
 	// Persist any endpoint list changes from state.
 	if len(state.TransferEndpoints) > 0 {
 		p.TransferEndpoints = state.TransferEndpoints
 		a.Cfg.UpsertProvider(*p)
 	}
-	instState := a.instanceState(ctx, m)
-	m.InstanceState = instState
+	// Health stays local: record the instance state and last handshake for
+	// `fn status`; nothing is sent to the provider.
+	m.InstanceState = a.instanceState(ctx, m)
 	if hs := a.observeHandshake(ctx, m); !hs.IsZero() {
 		m.LastHandshake = hs.UTC().Format(time.RFC3339)
-	}
-	lastHS, _ := time.Parse(time.RFC3339, m.LastHandshake)
-	exposure, _ := LoadExposure(agentconfig.ExposurePath(a.Dir))
-	rules := ExposureForState(exposure, state)
-	_, err = client.ReportHealth(ctx, apiv1.HealthRequest{
-		APIVersion: apiv1.Version, NetworkID: m.NetworkID, HostID: state.Membership.HostID,
-		Revision: state.Revision, CertFingerprint: state.Membership.CertFingerprint,
-		CertNotAfter: state.Membership.NotAfter, InstanceState: instState,
-		LastHandshake: lastHS, AgentVersion: version.Version, TransferEndpoint: client.UsedEndpoint,
-		EffectiveExposure: EffectiveRules(rules, state.NetworkName),
-	})
-	if err != nil {
-		// Health reporting failing must not roll back a valid configuration.
-		res.Error = fmt.Sprintf("health report: %v", err)
 	}
 	return res
 }
@@ -131,6 +115,7 @@ type ProviderStatus struct {
 	Name                    string   `json:"name"`
 	Network                 string   `json:"network"`
 	ControlPlaneFingerprint string   `json:"control_plane_fingerprint"`
+	ControlPlanePublicKey   string   `json:"control_plane_public_key"`
 	CAFingerprint           string   `json:"ca_fingerprint"`
 	Endpoints               []string `json:"transfer_endpoints"`
 }
@@ -161,7 +146,8 @@ func (a *Agent) BuildStatus() Status {
 	}
 	for _, p := range a.Cfg.Providers {
 		ps := ProviderStatus{ID: p.ID, Name: p.Name, Network: p.NetworkName,
-			ControlPlaneFingerprint: p.ControlPlaneFingerprint, CAFingerprint: p.CAFingerprint}
+			ControlPlaneFingerprint: p.ControlPlaneFingerprint, ControlPlanePublicKey: p.ControlPlanePublicKey,
+			CAFingerprint: p.CAFingerprint}
 		for _, ep := range p.TransferEndpoints {
 			ps.Endpoints = append(ps.Endpoints, ep.Address)
 		}

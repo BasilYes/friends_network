@@ -45,6 +45,7 @@ func (s *Service) RotateCA(ctx context.Context, networkName string) (*CARecord, 
 	if _, err := s.store.BumpRevision(ctx, n.ID); err != nil {
 		return nil, err
 	}
+	_ = s.publishNetwork(ctx, n.ID)
 	_ = s.store.Audit(ctx, "admin", "ca.rotate", n.ID, map[string]any{"old": old.Fingerprint, "new": rec.Fingerprint})
 	return &rec, nil
 }
@@ -88,6 +89,7 @@ func (s *Service) RetireCA(ctx context.Context, networkName string) error {
 	if _, err := s.store.BumpRevision(ctx, n.ID); err != nil {
 		return err
 	}
+	_ = s.publishNetwork(ctx, n.ID)
 	_ = s.store.Audit(ctx, "admin", "ca.retire", n.ID, map[string]any{"fingerprint": predecessor.Fingerprint})
 	return nil
 }
@@ -107,6 +109,7 @@ func (s *Service) RevokeHost(ctx context.Context, hostID string) error {
 	if _, err := s.store.BumpRevision(ctx, h.NetworkID); err != nil {
 		return err
 	}
+	_ = s.publishNetwork(ctx, h.NetworkID)
 	_ = s.store.Audit(ctx, "admin", "host.revoke", hostID, map[string]any{"name": h.Name, "fingerprint": h.CertFingerprint})
 	return nil
 }
@@ -156,6 +159,7 @@ func (s *Service) SetHostGroups(ctx context.Context, hostID string, groups []str
 	if _, err := s.store.BumpRevision(ctx, n.ID); err != nil {
 		return nil, err
 	}
+	_ = s.publishNetwork(ctx, n.ID)
 	_ = s.store.Audit(ctx, "admin", "host.groups", hostID, map[string]any{"groups": valid})
 	h, err = s.store.GetHost(ctx, hostID)
 	if err != nil {
@@ -188,7 +192,6 @@ func (s *Service) HostStatuses(ctx context.Context, networkName string) ([]apiv1
 			AppliedRevision: h.AppliedRevision, TransferEndpoint: h.TransferEndpoint,
 			Stale: now.Sub(h.LastSeen) > s.cfg.StaleAfter(),
 		}
-		_ = decodeJSON(h.HealthJSON, &st.Health)
 		out = append(out, st)
 	}
 	return out, nil

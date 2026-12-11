@@ -98,7 +98,14 @@ func (a *Agent) Join(ctx context.Context, link string, opts JoinOptions) (*JoinR
 	if err != nil {
 		return nil, err
 	}
-	client := NewProviderClient(inv, deviceKey)
+	nebulaPriv, err := a.Keys.MembershipPrivateKeyBytes(key)
+	if err != nil {
+		return nil, err
+	}
+	client, err := EnrollClient(inv, deviceKey, nebulaPriv)
+	if err != nil {
+		return nil, err
+	}
 	var existing []string
 	for _, m := range a.Cfg.Memberships {
 		if m.State != nil {
@@ -110,7 +117,7 @@ func (a *Agent) Join(ctx context.Context, link string, opts JoinOptions) (*JoinR
 	for _, p := range local {
 		localStrings = append(localStrings, p.String())
 	}
-	state, err := client.Enroll(ctx, inv, apiv1.DeviceInfo{Name: opts.Name, OS: "linux", Arch: arch(), AgentVersion: version.Version}, pub, existing, localStrings)
+	_, state, err := client.Enroll(ctx, inv, apiv1.DeviceInfo{Name: opts.Name, OS: "linux", Arch: arch(), AgentVersion: version.Version}, pub, existing, localStrings)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +145,8 @@ func (a *Agent) Join(ctx context.Context, link string, opts JoinOptions) (*JoinR
 	provider := agentconfig.Provider{
 		ID: inv.ProviderID, Name: inv.ProviderName, NetworkID: inv.NetworkID,
 		NetworkName: inv.NetworkName, ControlPlaneFingerprint: inv.ControlPlaneFingerprint,
-		CAFingerprint: inv.CAFingerprint, TransferEndpoints: state.TransferEndpoints,
+		ControlPlanePublicKey: inv.ControlPlanePublicKey,
+		CAFingerprint:         inv.CAFingerprint, TransferEndpoints: state.TransferEndpoints,
 	}
 	if err := a.Apply(ctx, provider, &m, state); err != nil {
 		return nil, err

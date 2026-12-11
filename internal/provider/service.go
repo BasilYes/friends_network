@@ -82,6 +82,11 @@ func (s *Service) MasterKey() []byte { return s.master }
 // Tunnels returns the lighthouse tunnel manager.
 func (s *Service) Tunnels() *TunnelManager { return s.tunnels }
 
+// StopTunnels closes every outbound lighthouse tunnel while keeping the
+// service usable. It is used by operators and tests that simulate a provider
+// outage.
+func (s *Service) StopTunnels() { s.tunnels.Close() }
+
 // CertLifetime is the normal host certificate lifetime.
 func (s *Service) CertLifetime() time.Duration {
 	d := s.cfg.CertLifetimeDays

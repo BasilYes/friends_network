@@ -232,7 +232,7 @@ func cmdSync(args []string) error {
 		if r.Error != "" && !r.Unreachable {
 			status = r.Error
 		}
-		fmt.Printf("%s\t%s\trev=%d%s%s\n", r.Key, status, r.Revision, ifStr(r.Applied, " applied"), ifStr(r.Renewed, " renewed"))
+		fmt.Printf("%s\t%s\trev=%d%s\n", r.Key, status, r.Revision, ifStr(r.Applied, " applied"))
 	}
 	return nil
 }

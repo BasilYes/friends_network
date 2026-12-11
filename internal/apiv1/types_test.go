@@ -58,6 +58,7 @@ func TestInviteRoundTrip(t *testing.T) {
 	in := Invite{
 		APIVersion: Version, Token: "tok", ProviderID: "pr", ProviderName: "A",
 		NetworkID: "nw", NetworkName: "n", ControlPlaneFingerprint: "cp",
+		ControlPlanePublicKey: "cp-key", InviteEncryptionPublicKey: "invite-key",
 		CAFingerprint: "ca", TransferEndpoints: []TransferEndpoint{{LighthouseID: "lh", Address: "h:1"}},
 		ExpiresAt: time.Unix(5, 0).UTC(),
 	}
@@ -71,6 +72,48 @@ func TestInviteRoundTrip(t *testing.T) {
 	}
 	if out.TransferEndpoints[0].Address != "h:1" {
 		t.Fatalf("bad invite: %+v", out)
+	}
+}
+
+func TestHostAuthAndCacheRoundTrip(t *testing.T) {
+	auth := HostAuth{
+		APIVersion: Version, ProviderID: "pr", NetworkID: "nw", LighthouseID: "lh",
+		DeviceKey: "dev", Purpose: PurposeEnroll, InviteHash: "hash",
+		Timestamp: 10, Nonce: "n", Signature: "s",
+	}
+	b, err := json.Marshal(auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out HostAuth
+	if err := DecodeStrictBytes(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Purpose != PurposeEnroll || out.InviteHash != "hash" {
+		t.Fatalf("bad auth: %+v", out)
+	}
+	env := StateEnvelope{ProviderID: "pr", NetworkID: "nw", HostID: "h", DeviceKey: "d",
+		Revision: 3, StateID: "id", EphemeralPublicKey: "e", Nonce: "n", Ciphertext: "c", Signature: "s"}
+	up := CacheUpdate{Revision: 3, Mode: CacheModeDelta,
+		HostsPut:      []HostEntry{{DeviceKey: "d", HostID: "h", Revision: 3, StateID: "id", Envelope: env}},
+		HostsDelete:   []string{"gone"},
+		InvitesPut:    []InviteRecord{{TokenHash: "hash", ExpiresAt: time.Unix(9, 0).UTC()}},
+		InvitesDelete: []string{"old"},
+		Observed:      []HostObservation{{DeviceKey: "d", HostID: "h", Revision: 3, SeenAt: time.Unix(9, 0).UTC()}},
+	}
+	b, err = json.Marshal(up)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got CacheUpdate
+	if err := DecodeStrictBytes(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.HostsPut[0].Envelope.HostID != "h" || len(got.Observed) != 1 {
+		t.Fatalf("bad update: %+v", got)
+	}
+	if err := DecodeStrictBytes([]byte(`{"revision":1,"mode":"delta","hosts_put":[{"device_key":"d","extra":1}]}`), &got); err == nil {
+		t.Fatal("accepted an unknown cache field")
 	}
 }
 

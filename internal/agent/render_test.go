@@ -508,7 +508,8 @@ func TestInteractiveConfirmationStopsBeforeNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv := apiv1.Invite{APIVersion: apiv1.Version, Token: "t", ProviderID: "p", ProviderName: "Alice",
-		NetworkID: "n", NetworkName: "family", ControlPlaneFingerprint: "sha256:cp", CAFingerprint: "ca",
+		NetworkID: "n", NetworkName: "family", ControlPlaneFingerprint: "sha256:cp",
+		ControlPlanePublicKey: "cp-key", InviteEncryptionPublicKey: "enc-key", CAFingerprint: "ca",
 		TransferEndpoints: []apiv1.TransferEndpoint{{LighthouseID: "lh", Address: "127.0.0.1:1"}},
 		ExpiresAt:         time.Now().Add(time.Hour)}
 	link, err := inviteEncode(inv)
@@ -531,7 +532,8 @@ func TestNonInteractiveRequiresFingerprints(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv := apiv1.Invite{APIVersion: apiv1.Version, Token: "t", ProviderID: "p", ProviderName: "Alice",
-		NetworkID: "n", NetworkName: "family", ControlPlaneFingerprint: "sha256:cp", CAFingerprint: "ca",
+		NetworkID: "n", NetworkName: "family", ControlPlaneFingerprint: "sha256:cp",
+		ControlPlanePublicKey: "cp-key", InviteEncryptionPublicKey: "enc-key", CAFingerprint: "ca",
 		TransferEndpoints: []apiv1.TransferEndpoint{{LighthouseID: "lh", Address: "127.0.0.1:1"}},
 		ExpiresAt:         time.Now().Add(time.Hour)}
 	link, err := inviteEncode(inv)

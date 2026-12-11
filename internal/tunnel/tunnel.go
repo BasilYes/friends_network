@@ -1,7 +1,7 @@
 // Package tunnel implements the framed multiplexer carried inside an HTTP/2
-// CONNECT stream between a provider and a lighthouse. The lighthouse only
-// forwards bytes; end-to-end TLS is established by the agent with the
-// provider.
+// CONNECT stream between a provider and a lighthouse. It carries the provider's
+// cache updates, invitation relay streams, control messages, and lighthouse
+// observations; hosts never open a tunnel or reach the provider directly.
 package tunnel
 
 import (

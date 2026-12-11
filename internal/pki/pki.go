@@ -269,13 +269,50 @@ func DecodeMasterKey(s string) ([]byte, error) {
 	return b, nil
 }
 
-// ControlPlane is the provider's long-lived TLS identity.
+// ControlPlane is the provider's long-lived TLS and signing identity.
 type ControlPlane struct {
 	CertPEM     string
 	KeyPEM      string
 	KeyEnc      []byte
 	Fingerprint string
 	TLSCert     tls.Certificate
+	// PublicKey is the raw Ed25519 signing public key. Cached state is signed
+	// with the matching private key.
+	PublicKey ed25519.PublicKey
+}
+
+// SigningPublicKey returns the base64 raw Ed25519 signing public key.
+func (cp *ControlPlane) SigningPublicKey() string {
+	return base64.StdEncoding.EncodeToString(cp.PublicKey)
+}
+
+// Sign signs data with the control-plane private key.
+func (cp *ControlPlane) Sign(data []byte) ([]byte, error) {
+	block, _ := pem.Decode([]byte(cp.KeyPEM))
+	if block == nil {
+		return nil, fmt.Errorf("control-plane key is not PEM")
+	}
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	priv, ok := key.(ed25519.PrivateKey)
+	if !ok {
+		return nil, fmt.Errorf("control-plane key is not Ed25519")
+	}
+	return ed25519.Sign(priv, data), nil
+}
+
+// ParseEd25519PublicKey decodes a base64 raw Ed25519 public key.
+func ParseEd25519PublicKey(v string) (ed25519.PublicKey, error) {
+	b, err := base64.StdEncoding.DecodeString(v)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("ed25519 public key must be %d bytes", ed25519.PublicKeySize)
+	}
+	return ed25519.PublicKey(b), nil
 }
 
 // NewControlPlane creates a self-signed Ed25519 TLS identity. The SPKI
@@ -327,7 +364,7 @@ func NewControlPlane(name string, master []byte, notBefore, notAfter time.Time) 
 		return nil, err
 	}
 	return &ControlPlane{CertPEM: string(certPEM), KeyPEM: string(keyPEM), KeyEnc: enc,
-		Fingerprint: fp, TLSCert: tlsCert}, nil
+		Fingerprint: fp, TLSCert: tlsCert, PublicKey: pub}, nil
 }
 
 // UnlockControlPlane decrypts a stored control-plane key.
@@ -348,8 +385,12 @@ func UnlockControlPlane(certPEM string, keyEnc, master []byte) (*ControlPlane, e
 	if err != nil {
 		return nil, err
 	}
+	pub, ok := leaf.PublicKey.(ed25519.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("control-plane certificate does not carry an Ed25519 key")
+	}
 	return &ControlPlane{CertPEM: certPEM, KeyPEM: string(keyPEM), KeyEnc: keyEnc,
-		Fingerprint: fp, TLSCert: tlsCert}, nil
+		Fingerprint: fp, TLSCert: tlsCert, PublicKey: pub}, nil
 }
 
 // SPKIFingerprint computes the sha256 SPKI fingerprint of a certificate.

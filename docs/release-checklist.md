@@ -31,7 +31,7 @@
 - Automatic CA rotation is not performed; rotation is a staged manual action.
 - Control-plane identity rotation invalidates existing invites and requires a
   new trusted distribution.
-- The lighthouse can deny service or observe metadata; end-to-end TLS prevents
-  it from reading or forging control-plane payloads.
+- The lighthouse can deny service or observe metadata; provider-signed,
+  host-encrypted envelopes prevent it from reading or forging host state.
 - A compromised provider can mint certificates for its own network; a compromised
   device exposes its memberships.

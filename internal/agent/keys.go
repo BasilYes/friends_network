@@ -124,6 +124,16 @@ func (k *KeyStore) MembershipPrivateKeyPEM(membership string) (string, error) {
 	return string(b), nil
 }
 
+// MembershipPrivateKeyBytes loads and parses a membership's Nebula private key
+// for decrypting provider-published state.
+func (k *KeyStore) MembershipPrivateKeyBytes(membership string) ([]byte, error) {
+	pemText, err := k.MembershipPrivateKeyPEM(membership)
+	if err != nil {
+		return nil, err
+	}
+	return pki.ParseNebulaPrivatePEM([]byte(pemText))
+}
+
 func nebulaPublicFromPrivate(priv []byte) ([]byte, error) {
 	// X25519 public key derivation via the standard library.
 	k, err := x25519NewPrivateKey(priv)

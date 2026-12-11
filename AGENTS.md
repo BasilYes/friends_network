@@ -3,7 +3,7 @@
 ## Repo shape
 
 - Go module `github.com/basilyes/friends_network`; three static Linux binaries:
-  - `cmd/fnd` → `fnd`: self-hosted provider (admin UI, device API, SQLite, CAs, invites, hosts, lighthouse registration).
+  - `cmd/fnd` → `fnd`: self-hosted provider (loopback admin UI, publish-only lighthouse tunnels, SQLite, CAs, invites, hosts, observed activity).
   - `cmd/fnl` → `fnl`: public lighthouse/transfer node (claim/tunnel listener, one public TCP port per provider, Nebula lighthouse).
   - `cmd/fn` → `fn`: Linux device agent (local key custody, reconciliation, exposure, health).
 - Main boundaries: `internal/provider`, `internal/lighthouse`, `internal/agent` + `internal/agentconfig`; shared contracts in `internal/apiv1`, `internal/pki`, `internal/signing`, `internal/tunnel`, `internal/db`.
@@ -36,8 +36,8 @@ make dist           # linux/{amd64,arm64} tarballs + SHA256SUMS under dist/
 - `fn join --yes` must require both `--expected-cp` and `--expected-ca`; interactive join displays trust anchors before enrolling.
 - Provider directory contains `config.json`, `provider.db` (SQLite WAL), and `master.key`. CA/control-plane private keys are encrypted with the master key; a database-only backup is unusable. Use `fnd backup`/`fnd restore` for round trips.
 - Defaults: `FND_DIR=./data/fnd`, `FN_DIR=./data/fn`, `FNL_DIR=./data/fnl`; `FRIENDSNET_MASTER_KEY` can override the provider master key file.
-- Provider admin/device listeners default to loopback-only; device traffic reaches the provider through a provider-initiated reverse tunnel, not a Nebula route.
-- Lighthouse must keep its admin listener loopback-only; public listeners are the claim/tunnel port, transfer TCP range, and Nebula UDP port.
+- Provider has no device listener: only the loopback admin listener is bound. Hosts use a lighthouse transfer endpoint; the provider connects outbound to lighthouses and publishes provider-signed, host-encrypted state.
+- Lighthouse must keep its admin listener loopback-only; public listeners are the claim/tunnel port, transfer TCP range, and Nebula UDP port. The transfer port serves host state and relays opaque invitation acceptance; it does not forward provider TLS.
 
 ## Schema, API, and docs changes
 

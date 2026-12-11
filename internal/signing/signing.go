@@ -1,18 +1,14 @@
-// Package signing implements the canonical request signature shared by the
-// provider and the agent. The signature is bound to the provider identifier,
-// never to a transfer endpoint, so failover and endpoint changes do not
-// invalidate requests.
+// Package signing implements the canonical host-authentication preamble shared
+// by the agent and the lighthouse. A signature is bound to the provider,
+// network, lighthouse, device key, purpose, timestamp, and nonce.
 package signing
 
 import (
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -20,8 +16,8 @@ import (
 	"github.com/basilyes/friends_network/internal/apiv1"
 )
 
-// Scheme identifies the canonical signature format.
-const Scheme = "FNSIG1"
+// HostScheme identifies the canonical host-authentication preamble format.
+const HostScheme = "FNHOST1"
 
 // MaxClockSkew is the default allowed difference between the request
 // timestamp and the verifier's clock.
@@ -33,50 +29,60 @@ var ErrStale = errors.New("request timestamp outside allowed clock skew")
 // ErrInvalidSignature is returned when the signature does not verify.
 var ErrInvalidSignature = errors.New("invalid request signature")
 
-// Canonical builds the exact bytes that are signed. path must include the
-// query string when present. The nonce makes a captured signature single-use
-// even within the timestamp window.
-func Canonical(providerID, method, path string, body []byte, unix int64, nonce string) string {
-	sum := sha256.Sum256(body)
+// HostCanonical builds the exact bytes signed by a host-authentication
+// preamble. The lighthouse identifier is part of the audience so a preamble
+// signed for one lighthouse cannot be replayed to another. inviteHash is empty
+// for state requests.
+func HostCanonical(providerID, networkID, lighthouseID, purpose, deviceKey, inviteHash string, unix int64, nonce string) string {
 	return strings.Join([]string{
-		Scheme,
+		HostScheme,
 		providerID,
-		strings.ToUpper(method),
-		path,
-		hex.EncodeToString(sum[:]),
+		networkID,
+		lighthouseID,
+		purpose,
+		deviceKey,
+		inviteHash,
 		strconv.FormatInt(unix, 10),
 		nonce,
 	}, "\n")
 }
 
-// Headers returns the signed request headers for the supplied request. A fresh
-// nonce is generated for each call.
-func Headers(priv ed25519.PrivateKey, providerID, deviceKey string, method, path string, body []byte, now time.Time) http.Header {
-	nonce, err := NewNonce()
-	if err != nil {
-		// NewNonce only fails if the system RNG is unavailable; signing would be
-		// unsafe without it, so callers get an unpredictable empty string that
-		// cannot verify.
-		nonce = ""
-	}
-	return HeadersWithNonce(priv, providerID, deviceKey, method, path, body, now, nonce)
+// SignHost signs a host preamble with the device key.
+func SignHost(priv ed25519.PrivateKey, providerID, networkID, lighthouseID, purpose, deviceKey, inviteHash string, unix int64, nonce string) string {
+	sig := ed25519.Sign(priv, []byte(HostCanonical(providerID, networkID, lighthouseID, purpose, deviceKey, inviteHash, unix, nonce)))
+	return base64.StdEncoding.EncodeToString(sig)
 }
 
-// HeadersWithNonce is Headers with an explicit nonce, used by tests.
-func HeadersWithNonce(priv ed25519.PrivateKey, providerID, deviceKey string, method, path string, body []byte, now time.Time, nonce string) http.Header {
+// VerifyHost checks a host preamble signature and clock skew.
+func VerifyHost(deviceKey, providerID, networkID, lighthouseID, purpose, inviteHash string, unix int64, nonce, sigB64 string, now time.Time, skew time.Duration) error {
+	pub, err := ParsePublicKeyHeader(deviceKey)
+	if err != nil {
+		return fmt.Errorf("%w: bad device public key", ErrInvalidSignature)
+	}
+	if nonce == "" {
+		return fmt.Errorf("%w: missing nonce", ErrInvalidSignature)
+	}
+	if purpose != apiv1.PurposeEnroll && purpose != apiv1.PurposeState {
+		return fmt.Errorf("%w: unknown purpose", ErrInvalidSignature)
+	}
+	if skew <= 0 {
+		skew = MaxClockSkew
+	}
+	at := time.Unix(unix, 0)
 	if now.IsZero() {
 		now = time.Now()
 	}
-	ts := now.Unix()
-	h := http.Header{}
-	h.Set(apiv1.HeaderProvider, providerID)
-	h.Set(apiv1.HeaderDeviceKey, deviceKey)
-	h.Set(apiv1.HeaderTimestamp, strconv.FormatInt(ts, 10))
-	h.Set(apiv1.HeaderNonce, nonce)
-	h.Set(apiv1.HeaderAPIVersion, apiv1.Version)
-	sig := ed25519.Sign(priv, []byte(Canonical(providerID, method, path, body, ts, nonce)))
-	h.Set(apiv1.HeaderSignature, base64.StdEncoding.EncodeToString(sig))
-	return h
+	if at.Before(now.Add(-skew)) || at.After(now.Add(skew)) {
+		return ErrStale
+	}
+	sig, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil {
+		return fmt.Errorf("%w: bad signature encoding", ErrInvalidSignature)
+	}
+	if !ed25519.Verify(pub, []byte(HostCanonical(providerID, networkID, lighthouseID, purpose, deviceKey, inviteHash, unix, nonce)), sig) {
+		return ErrInvalidSignature
+	}
+	return nil
 }
 
 // NewNonce returns a fresh random request nonce.
@@ -88,46 +94,12 @@ func NewNonce() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b[:]), nil
 }
 
-// Verify checks a signed request. The caller supplies the registered device
-// public key; the provider identifier comes from the signed header, not from
-// the caller, so a signature for one provider cannot be replayed to another.
-func Verify(pub ed25519.PublicKey, providerID, method, path string, body []byte, timestamp, nonce, sigB64 string, now time.Time, skew time.Duration) error {
-	if len(pub) != ed25519.PublicKeySize {
-		return fmt.Errorf("%w: bad device public key length", ErrInvalidSignature)
-	}
-	if nonce == "" {
-		return fmt.Errorf("%w: missing nonce", ErrInvalidSignature)
-	}
-	if skew <= 0 {
-		skew = MaxClockSkew
-	}
-	ts, err := strconv.ParseInt(timestamp, 10, 64)
-	if err != nil {
-		return fmt.Errorf("%w: bad timestamp", ErrInvalidSignature)
-	}
-	at := time.Unix(ts, 0)
-	if now.IsZero() {
-		now = time.Now()
-	}
-	if at.Before(now.Add(-skew)) || at.After(now.Add(skew)) {
-		return ErrStale
-	}
-	sig, err := base64.StdEncoding.DecodeString(sigB64)
-	if err != nil {
-		return fmt.Errorf("%w: bad signature encoding", ErrInvalidSignature)
-	}
-	if !ed25519.Verify(pub, []byte(Canonical(providerID, method, path, body, ts, nonce)), sig) {
-		return ErrInvalidSignature
-	}
-	return nil
-}
-
-// PublicKeyHeader encodes a raw Ed25519 public key for the device key header.
+// PublicKeyHeader encodes a raw Ed25519 public key for the device key field.
 func PublicKeyHeader(pub ed25519.PublicKey) string {
 	return base64.StdEncoding.EncodeToString(pub)
 }
 
-// ParsePublicKeyHeader decodes a raw Ed25519 public key header.
+// ParsePublicKeyHeader decodes a raw Ed25519 public key field.
 func ParsePublicKeyHeader(v string) (ed25519.PublicKey, error) {
 	b, err := base64.StdEncoding.DecodeString(v)
 	if err != nil {

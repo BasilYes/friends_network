@@ -17,14 +17,13 @@ import (
 type Config struct {
 	ProviderName string `json:"provider_name"`
 	AdminAddr    string `json:"admin_addr"`
-	DeviceAddr   string `json:"device_addr"`
 	// PublicName is used in TLS server names and display.
 	PublicName       string `json:"public_name,omitempty"`
 	CertLifetimeDays int    `json:"cert_lifetime_days,omitempty"`
 	CAExpiryDays     int    `json:"ca_expiry_days,omitempty"`
 	ExpiryWarnDays   int    `json:"expiry_warn_days,omitempty"`
-	// StaleAfterSeconds is how long without a health report before a host is
-	// shown as stale.
+	// StaleAfterSeconds is how long without a lighthouse observation before a
+	// host is shown as stale.
 	StaleAfterSeconds int `json:"stale_after_seconds,omitempty"`
 }
 
@@ -51,7 +50,6 @@ func DefaultConfig(name string) Config {
 	return Config{
 		ProviderName:      name,
 		AdminAddr:         "127.0.0.1:8444",
-		DeviceAddr:        "127.0.0.1:8443",
 		CertLifetimeDays:  90,
 		CAExpiryDays:      3650,
 		ExpiryWarnDays:    14,
@@ -128,7 +126,6 @@ type InitOptions struct {
 	ProviderName  string
 	AdminPassword string
 	AdminAddr     string
-	DeviceAddr    string
 	Now           time.Time
 }
 
@@ -154,9 +151,6 @@ func Init(ctx context.Context, opts InitOptions) (*InitResult, error) {
 	if opts.AdminAddr == "" {
 		opts.AdminAddr = "127.0.0.1:8444"
 	}
-	if opts.DeviceAddr == "" {
-		opts.DeviceAddr = "127.0.0.1:8443"
-	}
 	paths := Layout(opts.Dir)
 	if _, err := os.Stat(paths.DBPath); err == nil {
 		return nil, fmt.Errorf("provider already initialized at %s", opts.Dir)
@@ -174,7 +168,7 @@ func Init(ctx context.Context, opts InitOptions) (*InitResult, error) {
 		return nil, err
 	}
 	cfg := DefaultConfig(opts.ProviderName)
-	cfg.AdminAddr, cfg.DeviceAddr = opts.AdminAddr, opts.DeviceAddr
+	cfg.AdminAddr = opts.AdminAddr
 	if err := cfg.Save(paths.ConfigPath); err != nil {
 		return nil, err
 	}

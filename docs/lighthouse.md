@@ -1,9 +1,11 @@
 # Lighthouse and transfer node
 
 `fnl` runs on a stable public host. It waits for a provider to claim it, then
-forwards control-plane TCP streams to that provider, allocates a public transfer
-port, and runs a Nebula lighthouse instance for the enrolled network. It cannot
-terminate or read the provider's control-plane TLS.
+becomes the network's host-facing control point: it authenticates devices,
+serves provider-published encrypted state from a latest-only cache, relays
+invitation acceptance over the provider's outbound tunnel, and runs a Nebula
+lighthouse instance for the enrolled network. It never decrypts host state and
+never sees a raw invite token.
 
 ## Initialize
 
@@ -31,7 +33,8 @@ fnl serve --dir /var/lib/friendsnet/lighthouse/lh1
 Public listeners:
 
 - claim/tunnel TCP `9443` (mutual TLS; providers connect outbound)
-- transfer TCP range `20000-20100` (one port per provider)
+- transfer TCP range `20000-20100` (one port per provider; hosts fetch state
+  and enroll here)
 - Nebula UDP `4242` (discovery; must be reachable by members)
 
 The operator admin endpoint is loopback-only (`127.0.0.1:9444`).
@@ -57,6 +60,33 @@ rejected; the rendered firewall is default-deny with optional ICMP only.
 If the provisioned configuration fails validation, the previous configuration
 is kept and the error is returned to the provider.
 
+## Host control path
+
+Every transfer connection starts with a length-prefixed, Ed25519-signed
+`HostAuth` preamble bound to the provider, network, lighthouse, device key,
+purpose, timestamp, and nonce. The lighthouse rejects a missing, stale,
+replayed, tampered, or wrong-audience preamble before serving anything.
+
+A `state` request is served only when the provider has published a current entry
+for that device key. The lighthouse returns the provider-signed, host-encrypted
+envelope verbatim; it does not need the plaintext state. A missing, deleted, or
+revoked entry is refused. The response is recorded as an observation (device
+key, host ID, served revision, time) and reported to the provider.
+
+An `enroll` request is admitted only when the presented invite hash was
+published to this lighthouse and has not expired. While the provider tunnel is
+connected, the lighthouse opens one provider stream, relays the opaque encrypted
+acceptance, and returns the provider's encrypted reply. Concurrent enrollments
+use independent streams. The lighthouse never parses the acceptance or stores
+the token. While the provider is offline, enrollment is refused with
+`unavailable` and the invite is not consumed.
+
+The cache is latest-only: one entry per device key, one invite table, and the
+latest observation per host. Updates are revisioned, validated against the
+provider/network binding, and applied atomically. An older revision is ignored;
+an equal revision with a different state ID rejects the whole update. The cache
+survives a provider outage and a lighthouse restart.
+
 The public listeners apply configurable limits: `claim_rate_limit` attempts per
 `claim_rate_window_seconds`, `max_pending_claims`, and
 `max_transfer_connections`. Set `nebula_stop_command` in the instance config so
@@ -70,10 +100,12 @@ revocation can stop the Nebula process:
 
 ## Persistence, renewal, and revocation
 
-The provider association, transfer port, Nebula key, certificate, and
-configuration persist across restarts. After enrollment the provider reconnects
-with its control-plane identity; no new claim code is needed. Certificate
-renewal and configuration updates arrive over the tunnel and use the same
+The provider association, transfer port, Nebula key, certificate,
+configuration, host cache, invite table, and latest observations persist across
+restarts. After enrollment the provider reconnects with its control-plane
+identity; no new claim code is needed. On every connection the provider sends a
+full per-host resync, then deltas as state, renewals, invites, blocklists, and
+endpoints change. Certificate renewal and configuration updates use the same
 hot-reload/restart rules as a host.
 
 Either side can revoke. The lighthouse closes the transfer port, stops the

@@ -1,230 +1,287 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"strings"
 	"time"
 
 	"github.com/basilyes/friends_network/internal/apiv1"
+	"github.com/basilyes/friends_network/internal/hostwire"
+	"github.com/basilyes/friends_network/internal/ids"
 	"github.com/basilyes/friends_network/internal/pki"
 	"github.com/basilyes/friends_network/internal/signing"
 )
 
-// ProviderClient talks to one provider through its transfer endpoints.
-type ProviderClient struct {
-	ProviderID string
-	PIN        string
-	Endpoints  []apiv1.TransferEndpoint
-	DeviceKey  ed25519.PrivateKey
-	Timeout    time.Duration
+// LighthouseClient speaks the host-facing lighthouse protocol. It never dials
+// a provider.
+type LighthouseClient struct {
+	ProviderID            string
+	NetworkID             string
+	LighthouseID          string
+	ControlPlanePublicKey string
+	Endpoints             []apiv1.TransferEndpoint
+	DeviceKey             ed25519.PrivateKey
+	NebulaPrivateKey      []byte
+	Timeout               time.Duration
 	// UsedEndpoint records the endpoint of the last successful request.
 	UsedEndpoint string
 }
 
-// NewProviderClient builds a client from an invite.
-func NewProviderClient(inv *apiv1.Invite, key ed25519.PrivateKey) *ProviderClient {
-	return &ProviderClient{
-		ProviderID: inv.ProviderID, PIN: inv.ControlPlaneFingerprint,
-		Endpoints: inv.TransferEndpoints, DeviceKey: key, Timeout: 30 * time.Second,
+// EnrollClient builds a client pinned to the single lighthouse in an invite.
+func EnrollClient(inv *apiv1.Invite, deviceKey ed25519.PrivateKey, nebulaPriv []byte) (*LighthouseClient, error) {
+	if len(inv.TransferEndpoints) != 1 {
+		return nil, fmt.Errorf("an invite must name exactly one lighthouse, got %d", len(inv.TransferEndpoints))
 	}
+	ep := inv.TransferEndpoints[0]
+	return &LighthouseClient{
+		ProviderID: inv.ProviderID, NetworkID: inv.NetworkID, LighthouseID: ep.LighthouseID,
+		ControlPlanePublicKey: inv.ControlPlanePublicKey, Endpoints: inv.TransferEndpoints,
+		DeviceKey: deviceKey, NebulaPrivateKey: nebulaPriv, Timeout: 30 * time.Second,
+	}, nil
 }
 
-func (c *ProviderClient) deviceKeyHeader() string {
+func decodeBase64(s string) ([]byte, error) { return base64.StdEncoding.DecodeString(s) }
+
+func (c *LighthouseClient) deviceKeyString() string {
 	return signing.PublicKeyHeader(c.DeviceKey.Public().(ed25519.PublicKey))
 }
 
-// do performs a signed (or unauthenticated enrollment) request with ordered
-// endpoint failover.
-func (c *ProviderClient) do(ctx context.Context, method, path string, reqBody []byte, signed bool) ([]byte, error) {
+func (c *LighthouseClient) preamble(purpose, inviteHash, lighthouseID string) (apiv1.HostAuth, error) {
+	nonce, err := signing.NewNonce()
+	if err != nil {
+		return apiv1.HostAuth{}, err
+	}
+	now := time.Now().Unix()
+	auth := apiv1.HostAuth{
+		APIVersion: apiv1.Version, ProviderID: c.ProviderID, NetworkID: c.NetworkID,
+		LighthouseID: lighthouseID, DeviceKey: c.deviceKeyString(), Purpose: purpose,
+		InviteHash: inviteHash, Timestamp: now, Nonce: nonce,
+	}
+	auth.Signature = signing.SignHost(c.DeviceKey, c.ProviderID, c.NetworkID, lighthouseID,
+		purpose, auth.DeviceKey, inviteHash, now, nonce)
+	return auth, nil
+}
+
+func (c *LighthouseClient) dial(ctx context.Context, address string) (net.Conn, error) {
+	d := &net.Dialer{Timeout: 10 * time.Second}
+	conn, err := d.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	if c.Timeout > 0 {
+		_ = conn.SetDeadline(time.Now().Add(c.Timeout))
+	}
+	return conn, nil
+}
+
+// FetchState retrieves the cached entry from any advertised endpoint.
+func (c *LighthouseClient) FetchState(ctx context.Context) (*apiv1.HostEntry, *apiv1.State, error) {
 	if len(c.Endpoints) == 0 {
-		return nil, fmt.Errorf("provider advertises no transfer endpoints")
+		return nil, nil, fmt.Errorf("no advertised transfer endpoints")
 	}
 	var errs []string
+	var firstErr error
 	for _, ep := range c.Endpoints {
-		b, err := c.doEndpoint(ctx, ep, method, path, reqBody, signed)
+		entry, state, err := c.fetchEndpoint(ctx, ep)
 		if err == nil {
 			c.UsedEndpoint = ep.Address
-			return b, nil
+			return entry, state, nil
+		}
+		if firstErr == nil {
+			firstErr = err
 		}
 		errs = append(errs, ep.Address+": "+err.Error())
 	}
-	return nil, fmt.Errorf("provider unreachable through every transfer endpoint: %s", strings.Join(errs, "; "))
+	// Preserve a typed refusal (for example not_found for a revoked host) when
+	// there is only one endpoint; a multi-endpoint failure is a transport error.
+	if len(c.Endpoints) == 1 && firstErr != nil {
+		return nil, nil, firstErr
+	}
+	return nil, nil, fmt.Errorf("no lighthouse could serve state: %s", strings.Join(errs, "; "))
 }
 
-func (c *ProviderClient) doEndpoint(ctx context.Context, ep apiv1.TransferEndpoint, method, path string, reqBody []byte, signed bool) ([]byte, error) {
-	host, _, err := net.SplitHostPort(ep.Address)
+func (c *LighthouseClient) fetchEndpoint(ctx context.Context, ep apiv1.TransferEndpoint) (*apiv1.HostEntry, *apiv1.State, error) {
+	conn, err := c.dial(ctx, ep.Address)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	cfg := pki.VerifyPinnedConnection(c.PIN, host)
-	cfg.NextProtos = []string{"http/1.1"}
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	raw, err := dialer.DialContext(ctx, "tcp", ep.Address)
+	defer conn.Close()
+	auth, err := c.preamble(apiv1.PurposeState, "", ep.LighthouseID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	tlsConn := tls.Client(raw, cfg)
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		raw.Close()
-		return nil, fmt.Errorf("control-plane pin check: %w", err)
+	if err := hostwire.WriteJSON(conn, auth); err != nil {
+		return nil, nil, err
 	}
-	tr := &http.Transport{
-		DialTLSContext:    func(context.Context, string, string) (net.Conn, error) { return tlsConn, nil },
-		DisableKeepAlives: true,
+	var res apiv1.StateResult
+	if err := hostwire.ReadJSON(conn, &res); err != nil {
+		return nil, nil, err
 	}
-	client := &http.Client{Transport: tr, Timeout: c.Timeout}
-	req, err := http.NewRequestWithContext(ctx, method, "https://"+ep.Address+path, bytes.NewReader(reqBody))
-	if err != nil {
-		tlsConn.Close()
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(apiv1.HeaderAPIVersion, apiv1.Version)
-	if signed {
-		for k, v := range signing.Headers(c.DeviceKey, c.ProviderID, c.deviceKeyHeader(), method, path, reqBody, time.Now()) {
-			req.Header[k] = v
+	if !res.OK {
+		if res.Error != nil {
+			return nil, nil, res.Error
 		}
+		return nil, nil, fmt.Errorf("lighthouse refused the request")
 	}
-	resp, err := client.Do(req)
+	if res.Entry == nil {
+		return nil, nil, fmt.Errorf("lighthouse returned no entry")
+	}
+	state, err := c.openEntry(res.Entry)
 	if err != nil {
-		tlsConn.Close()
-		return nil, err
+		return nil, nil, err
 	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != 200 {
-		var e apiv1.ErrorResponse
-		if json.Unmarshal(b, &e) == nil && e.Code != "" {
-			return nil, e
-		}
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
-	}
-	return b, nil
+	return res.Entry, state, nil
 }
 
-// Enroll redeems an invite and returns the initial state.
-func (c *ProviderClient) Enroll(ctx context.Context, inv *apiv1.Invite, device apiv1.DeviceInfo, nebulaPublicPEM string, existingPrefixes, conflictingRoutes []string) (*apiv1.State, error) {
-	req := apiv1.EnrollmentRequest{
-		APIVersion: apiv1.Version, NetworkID: inv.NetworkID, Token: inv.Token,
-		Device: device, NebulaPublicKey: nebulaPublicPEM, DevicePublicKey: c.deviceKeyHeader(),
-		ProposedName: inv.ProposedName, ProposedGroups: inv.ProposedGroups,
-		ExistingPrefixes: existingPrefixes, ConflictingRoutes: conflictingRoutes,
-		ExposureHints: inv.ExposureHints,
+// Enroll redeems an invite through the designated lighthouse. It never fails
+// over to another endpoint.
+func (c *LighthouseClient) Enroll(ctx context.Context, inv *apiv1.Invite, device apiv1.DeviceInfo, nebulaPublicPEM string, existingPrefixes, conflictingRoutes []string) (*apiv1.HostEntry, *apiv1.State, error) {
+	if len(c.Endpoints) != 1 {
+		return nil, nil, fmt.Errorf("enrollment requires exactly one designated lighthouse")
 	}
-	body, _ := json.Marshal(req)
-	b, err := c.do(ctx, http.MethodPost, "/v1/enroll", body, false)
-	if err != nil {
-		return nil, err
+	address := c.Endpoints[0].Address
+	entry, state, err := c.enrollEndpoint(ctx, inv, address, device, nebulaPublicPEM, existingPrefixes, conflictingRoutes)
+	if err == nil {
+		c.UsedEndpoint = address
+		return entry, state, nil
 	}
-	var out apiv1.EnrollmentResponse
-	if err := apiv1.DecodeStrictBytes(b, &out); err != nil {
-		return nil, err
+	// If the acceptance was processed but the response was lost, the initial
+	// entry is already in the lighthouse cache.
+	if e2, st2, ferr := c.fetchEndpoint(ctx, c.Endpoints[0]); ferr == nil {
+		c.UsedEndpoint = address
+		return e2, st2, nil
 	}
-	if err := c.verifyState(inv, &out.State); err != nil {
-		return nil, err
-	}
-	return &out.State, nil
+	return nil, nil, err
 }
 
-func (c *ProviderClient) verifyState(inv *apiv1.Invite, st *apiv1.State) error {
-	if st.ProviderID != inv.ProviderID {
-		return fmt.Errorf("provider ID mismatch: got %q want %q", st.ProviderID, inv.ProviderID)
-	}
-	if st.NetworkID != inv.NetworkID {
-		return fmt.Errorf("network ID mismatch: got %q want %q", st.NetworkID, inv.NetworkID)
-	}
-	if st.ControlPlaneFingerprint != inv.ControlPlaneFingerprint {
-		return fmt.Errorf("control-plane fingerprint mismatch: got %q want %q", st.ControlPlaneFingerprint, inv.ControlPlaneFingerprint)
-	}
-	if inv.CAFingerprint != "" {
-		found := false
-		for _, pemBlock := range st.Membership.CABundlePEM {
-			c, err := pki.ParseCertificate([]byte(pemBlock))
-			if err != nil {
-				return err
-			}
-			fp, err := c.Fingerprint()
-			if err != nil {
-				return err
-			}
-			if fp == inv.CAFingerprint {
-				found = true
-			}
-		}
-		if !found {
-			return fmt.Errorf("CA fingerprint mismatch: no CA in the trust bundle matches %s", inv.CAFingerprint)
-		}
-	}
-	// Verify that the membership certificate is signed by a supplied CA.
-	cert, err := pki.ParseCertificate([]byte(st.Membership.CertPEM))
+func (c *LighthouseClient) enrollEndpoint(ctx context.Context, inv *apiv1.Invite, address string, device apiv1.DeviceInfo, nebulaPublicPEM string, existingPrefixes, conflictingRoutes []string) (*apiv1.HostEntry, *apiv1.State, error) {
+	inviteHash := ids.HashToken(inv.Token)
+	pub, err := pki.ParseX25519PublicKey(inv.InviteEncryptionPublicKey)
 	if err != nil {
-		return err
+		return nil, nil, fmt.Errorf("invite encryption key: %w", err)
 	}
-	ok := false
-	for _, pemBlock := range st.Membership.CABundlePEM {
-		ca, err := pki.ParseCertificate([]byte(pemBlock))
-		if err != nil {
-			return err
+	acc := apiv1.InviteAcceptance{
+		APIVersion: apiv1.Version, ProviderID: inv.ProviderID, NetworkID: inv.NetworkID,
+		Token: inv.Token, Device: device, NebulaPublicKey: nebulaPublicPEM,
+		DevicePublicKey: c.deviceKeyString(), ProposedName: inv.ProposedName,
+		ProposedGroups: inv.ProposedGroups, ExistingPrefixes: existingPrefixes,
+		ConflictingRoutes: conflictingRoutes, ExposureHints: inv.ExposureHints,
+	}
+	plain, err := json.Marshal(acc)
+	if err != nil {
+		return nil, nil, err
+	}
+	box, err := pki.SealTo(pub, plain, pki.InviteAcceptanceAAD(inv.ProviderID, inv.NetworkID, inviteHash))
+	if err != nil {
+		return nil, nil, err
+	}
+	conn, err := c.dial(ctx, address)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer conn.Close()
+	auth, err := c.preamble(apiv1.PurposeEnroll, inviteHash, c.Endpoints[0].LighthouseID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := hostwire.WriteJSON(conn, auth); err != nil {
+		return nil, nil, err
+	}
+	blob, err := json.Marshal(box)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := hostwire.WriteBlob(conn, blob); err != nil {
+		return nil, nil, err
+	}
+	var reply apiv1.EnrollmentReply
+	if err := hostwire.ReadJSON(conn, &reply); err != nil {
+		return nil, nil, err
+	}
+	if reply.Error != nil {
+		return nil, nil, reply.Error
+	}
+	if reply.Sealed == nil {
+		return nil, nil, fmt.Errorf("empty enrollment response")
+	}
+	opened, err := pki.OpenBox(c.NebulaPrivateKey, *reply.Sealed, pki.EnrollmentResultAAD(c.deviceKeyString()))
+	if err != nil {
+		return nil, nil, fmt.Errorf("decrypt enrollment response: %w", err)
+	}
+	var result apiv1.EnrollmentResult
+	if err := apiv1.DecodeStrictBytes(opened, &result); err != nil {
+		return nil, nil, err
+	}
+	if !result.OK {
+		if result.Error != nil {
+			return nil, nil, result.Error
 		}
-		if cert.CheckSignature(ca.PublicKey()) {
-			ok = true
-		}
+		return nil, nil, fmt.Errorf("enrollment rejected")
 	}
-	if !ok {
-		return fmt.Errorf("membership certificate is not signed by the provider's CA")
+	if result.Entry == nil {
+		return nil, nil, fmt.Errorf("enrollment response has no state")
 	}
-	return nil
+	state, err := c.openEntry(result.Entry)
+	if err != nil {
+		return nil, nil, err
+	}
+	return result.Entry, state, nil
 }
 
-// FetchState polls the current state.
-func (c *ProviderClient) FetchState(ctx context.Context, networkID string) (*apiv1.State, error) {
-	body, _ := json.Marshal(map[string]string{"network_id": networkID})
-	b, err := c.do(ctx, http.MethodPost, "/v1/state", body, true)
+// openEntry verifies the provider signature and binding, then decrypts the
+// state with the membership's Nebula key.
+func (c *LighthouseClient) openEntry(entry *apiv1.HostEntry) (*apiv1.State, error) {
+	env := entry.Envelope
+	if entry.DeviceKey == "" || entry.DeviceKey != c.deviceKeyString() {
+		return nil, fmt.Errorf("cache entry is bound to a different device key")
+	}
+	if env.ProviderID != c.ProviderID || env.NetworkID != c.NetworkID {
+		return nil, fmt.Errorf("cache entry is for a different provider or network")
+	}
+	if env.DeviceKey != entry.DeviceKey || env.HostID != entry.HostID {
+		return nil, fmt.Errorf("cache entry binding mismatch")
+	}
+	if env.Revision != entry.Revision || env.StateID != entry.StateID {
+		return nil, fmt.Errorf("cache entry revision or state ID mismatch")
+	}
+	if pki.StateID(env.Ciphertext) != env.StateID {
+		return nil, fmt.Errorf("cache entry state ID does not match its ciphertext")
+	}
+	if c.ControlPlanePublicKey == "" {
+		return nil, fmt.Errorf("no provider signing key is pinned")
+	}
+	pub, err := pki.ParseEd25519PublicKey(c.ControlPlanePublicKey)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("provider signing key: %w", err)
 	}
-	var out apiv1.StateResponse
-	if err := apiv1.DecodeStrictBytes(b, &out); err != nil {
-		return nil, err
-	}
-	return &out.State, nil
-}
-
-// Renew requests a new certificate for the same identity.
-func (c *ProviderClient) Renew(ctx context.Context, networkID string, expired bool) (*apiv1.State, error) {
-	body, _ := json.Marshal(apiv1.RenewalRequest{APIVersion: apiv1.Version, NetworkID: networkID, Expired: expired})
-	b, err := c.do(ctx, http.MethodPost, "/v1/renew", body, true)
+	sig, err := decodeBase64(env.Signature)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cache entry signature encoding: %w", err)
 	}
-	var out apiv1.RenewalResponse
-	if err := apiv1.DecodeStrictBytes(b, &out); err != nil {
-		return nil, err
+	if !ed25519.Verify(pub, []byte(pki.StateEnvelopeCanonical(env)), sig) {
+		return nil, fmt.Errorf("cache entry is not signed by the trusted provider key")
 	}
-	return &out.State, nil
-}
-
-// ReportHealth sends a health report.
-func (c *ProviderClient) ReportHealth(ctx context.Context, req apiv1.HealthRequest) (*apiv1.HealthResponse, error) {
-	body, _ := json.Marshal(req)
-	b, err := c.do(ctx, http.MethodPost, "/v1/health", body, true)
+	aad := pki.StateEnvelopeAAD(env.ProviderID, env.NetworkID, env.HostID, env.DeviceKey, env.Revision)
+	plain, err := pki.OpenBox(c.NebulaPrivateKey, apiv1.SealedBox{
+		EphemeralPublicKey: env.EphemeralPublicKey, Nonce: env.Nonce, Ciphertext: env.Ciphertext,
+	}, aad)
 	if err != nil {
+		return nil, fmt.Errorf("decrypt cached state: %w", err)
+	}
+	var state apiv1.State
+	if err := apiv1.DecodeStrictBytes(plain, &state); err != nil {
 		return nil, err
 	}
-	var out apiv1.HealthResponse
-	if err := apiv1.DecodeStrictBytes(b, &out); err != nil {
-		return nil, err
+	if state.ProviderID != c.ProviderID || state.NetworkID != c.NetworkID {
+		return nil, fmt.Errorf("decrypted state is for a different provider or network")
 	}
-	return &out, nil
+	if state.ControlPlanePublicKey != "" && state.ControlPlanePublicKey != c.ControlPlanePublicKey {
+		return nil, fmt.Errorf("decrypted state names a different provider signing key")
+	}
+	return &state, nil
 }

@@ -13,7 +13,8 @@ func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }
 func sample() apiv1.Invite {
 	return apiv1.Invite{
 		APIVersion: apiv1.Version, Token: "token", ProviderID: "pr_1", ProviderName: "Alice",
-		NetworkID: "nw_1", NetworkName: "family", ControlPlaneFingerprint: "sha256:cp", CAFingerprint: "ca",
+		NetworkID: "nw_1", NetworkName: "family", ControlPlaneFingerprint: "sha256:cp",
+		ControlPlanePublicKey: "cp-key", InviteEncryptionPublicKey: "invite-key", CAFingerprint: "ca",
 		TransferEndpoints: []apiv1.TransferEndpoint{{LighthouseID: "lh_1", Address: "lh.example:20001"}},
 		ExpiresAt:         time.Now().Add(time.Hour).UTC(),
 	}

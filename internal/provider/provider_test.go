@@ -4,33 +4,26 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/basilyes/friends_network/internal/agent"
 	"github.com/basilyes/friends_network/internal/apiv1"
 	"github.com/basilyes/friends_network/internal/auth"
 	"github.com/basilyes/friends_network/internal/ids"
 	"github.com/basilyes/friends_network/internal/pki"
 	"github.com/basilyes/friends_network/internal/provider"
-	"github.com/basilyes/friends_network/internal/signing"
 )
 
 type harness struct {
 	svc    *provider.Service
 	ctx    context.Context
 	cancel context.CancelFunc
-	addr   string
-	proxy  string
+	admin  string
 	dir    string
 }
 
@@ -47,11 +40,9 @@ func freePort(t *testing.T) int {
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	dir := t.TempDir()
-	dev := fmt.Sprintf("127.0.0.1:%d", freePort(t))
 	admin := fmt.Sprintf("127.0.0.1:%d", freePort(t))
 	if _, err := provider.Init(context.Background(), provider.InitOptions{
-		Dir: dir, ProviderName: "Alice", AdminPassword: "password123",
-		AdminAddr: admin, DeviceAddr: dev,
+		Dir: dir, ProviderName: "Alice", AdminPassword: "password123", AdminAddr: admin,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -60,10 +51,9 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &harness{svc: svc, ctx: ctx, cancel: cancel, addr: dev, dir: dir}
+	h := &harness{svc: svc, ctx: ctx, cancel: cancel, admin: admin, dir: dir}
 	go provider.NewServer(svc).Run(ctx)
-	waitDial(t, dev)
-	h.proxy = startProxy(t, dev)
+	waitDial(t, admin)
 	t.Cleanup(func() {
 		cancel()
 		svc.Close()
@@ -85,36 +75,6 @@ func waitDial(t *testing.T, addr string) {
 	t.Fatalf("server %s did not start", addr)
 }
 
-func startProxy(t *testing.T, target string) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ln.Close() })
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer c.Close()
-				u, err := net.Dial("tcp", target)
-				if err != nil {
-					return
-				}
-				defer u.Close()
-				done := make(chan struct{}, 2)
-				go func() { io.Copy(u, c); done <- struct{}{} }()
-				go func() { io.Copy(c, u); done <- struct{}{} }()
-				<-done
-			}()
-		}
-	}()
-	return ln.Addr().String()
-}
-
 func (h *harness) network(t *testing.T, name string) *provider.Network {
 	t.Helper()
 	n, err := h.svc.CreateNetwork(context.Background(), name, []string{"admin", "friends", "family"})
@@ -124,64 +84,51 @@ func (h *harness) network(t *testing.T, name string) *provider.Network {
 	return n
 }
 
-func (h *harness) lighthouse(t *testing.T, n *provider.Network, endpoint string) *provider.LighthouseRecord {
+func (h *harness) inviteRow(t *testing.T, n *provider.Network) string {
 	t.Helper()
-	lh := provider.LighthouseRecord{
-		ID: ids.New("lh"), NetworkID: n.ID, ProviderID: h.svc.Provider().ID,
-		IdentityPubKey: "test", TLSPin: "sha256:test", TunnelAddress: endpoint,
-		TransferAddress: endpoint, UnderlayAddress: "127.0.0.1:4242", UDPPort: 4242,
-		NebulaPubKey: "test", Status: "ready", CreatedAt: time.Now(),
-	}
-	if _, port, err := net.SplitHostPort(endpoint); err == nil {
-		fmt.Sscanf(port, "%d", &lh.TransferPort)
-	}
-	if err := h.svc.Store().CreateLighthouse(context.Background(), lh); err != nil {
-		t.Fatal(err)
-	}
-	rec, err := h.svc.Store().GetLighthouse(context.Background(), lh.ID)
+	tok, err := ids.Token()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return rec
+	inv := provider.Invite{ID: ids.New("inv"), NetworkID: n.ID, TokenHash: ids.HashToken(tok),
+		ExpiresAt: time.Now().Add(time.Hour), CreatedAt: time.Now(), LighthouseID: "lh_test"}
+	if err := h.svc.Store().CreateInvite(context.Background(), inv); err != nil {
+		t.Fatal(err)
+	}
+	return tok
 }
 
-func (h *harness) invite(t *testing.T, network, name string) *apiv1.Invite {
+type enrolled struct {
+	State      *apiv1.State
+	DeviceKey  ed25519.PrivateKey
+	DeviceKeyS string
+}
+
+func (h *harness) enroll(t *testing.T, networkID, token, name string) *enrolled {
 	t.Helper()
-	res, err := h.svc.CreateInvite(context.Background(), network, time.Hour, name, []string{"friends"}, nil)
+	_, devPriv, _ := ed25519.GenerateKey(rand.Reader)
+	devKey := devPriv.Public().(ed25519.PublicKey)
+	pub, _, _ := pki.GenerateNebulaKey()
+	st, err := h.svc.Enroll(context.Background(), apiv1.EnrollmentRequest{
+		APIVersion: apiv1.Version, NetworkID: networkID, Token: token,
+		Device:          apiv1.DeviceInfo{Name: name, OS: "linux", Arch: "amd64", AgentVersion: "test"},
+		NebulaPublicKey: pki.NebulaPublicPEM(pub),
+		DevicePublicKey: encodeKey(devKey),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	inv := res.Payload
-	return &inv
+	return &enrolled{State: st, DeviceKey: devPriv, DeviceKeyS: encodeKey(devKey)}
 }
 
-func (h *harness) client(inv *apiv1.Invite) (*agent.ProviderClient, ed25519.PrivateKey) {
-	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	return agent.NewProviderClient(inv, priv), priv
-}
-
-func nebulaKeyPEM(t *testing.T) string {
-	t.Helper()
-	pub, _, err := pki.GenerateNebulaKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pki.NebulaPublicPEM(pub)
-}
-
-func enroll(t *testing.T, c *agent.ProviderClient, inv *apiv1.Invite) *apiv1.State {
-	t.Helper()
-	st, err := c.Enroll(context.Background(), inv, apiv1.DeviceInfo{Name: "laptop", OS: "linux", Arch: "amd64", AgentVersion: "test"}, nebulaKeyPEM(t), nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return st
+func encodeKey(pub ed25519.PublicKey) string {
+	return base64.StdEncoding.EncodeToString(pub)
 }
 
 func TestInitCreatesProvider(t *testing.T) {
 	dir := t.TempDir()
-	res, err := provider.Init(context.Background(), provider.InitOptions{Dir: dir, ProviderName: "Alice", AdminPassword: "password123",
-		AdminAddr: "127.0.0.1:18444", DeviceAddr: "127.0.0.1:18443"})
+	res, err := provider.Init(context.Background(), provider.InitOptions{Dir: dir, ProviderName: "Alice",
+		AdminPassword: "password123", AdminAddr: "127.0.0.1:18444"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,9 +146,8 @@ func TestInitCreatesProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer svc.Close()
-	cfg := svc.Config()
-	if !strings.HasPrefix(cfg.AdminAddr, "127.0.0.1:") || !strings.HasPrefix(cfg.DeviceAddr, "127.0.0.1:") {
-		t.Fatalf("listeners are not loopback: %+v", cfg)
+	if !strings.HasPrefix(svc.Config().AdminAddr, "127.0.0.1:") {
+		t.Fatalf("admin listener is not loopback: %+v", svc.Config())
 	}
 }
 
@@ -250,149 +196,60 @@ func TestNetworkPrefixesAndCA(t *testing.T) {
 	}
 }
 
-func TestEnrollmentThroughProxyAndStateAuth(t *testing.T) {
+func TestEnrollmentDirectAndInviteLifecycle(t *testing.T) {
 	h := newHarness(t)
 	n := h.network(t, "family")
-	h.lighthouse(t, n, h.proxy)
-	inv := h.invite(t, "family", "laptop")
-	client, devicePriv := h.client(inv)
-	st := enroll(t, client, inv)
-	if st.ProviderID != inv.ProviderID || st.NetworkID != inv.NetworkID {
-		t.Fatalf("bad state: %+v", st)
+	tok := h.inviteRow(t, n)
+	e := h.enroll(t, n.ID, tok, "laptop")
+	if e.State.ProviderID != h.svc.Provider().ID || e.State.NetworkID != n.ID {
+		t.Fatalf("bad state: %+v", e.State)
 	}
-	if len(st.Membership.OverlayIPs) != 2 {
-		t.Fatalf("expected dual-stack addresses, got %v", st.Membership.OverlayIPs)
+	if len(e.State.Membership.OverlayIPs) != 2 {
+		t.Fatalf("expected dual-stack addresses, got %v", e.State.Membership.OverlayIPs)
 	}
-	cert, err := pki.ParseCertificate([]byte(st.Membership.CertPEM))
+	if e.State.ControlPlanePublicKey != h.svc.ControlPlane().SigningPublicKey() {
+		t.Fatal("state does not carry the provider signing key")
+	}
+	cert, err := pki.ParseCertificate([]byte(e.State.Membership.CertPEM))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cert.Version() != 2 {
 		t.Fatalf("certificate version = %d", cert.Version())
 	}
-	if st.Revision <= 1 {
-		t.Fatalf("revision did not advance: %d", st.Revision)
+	if e.State.Revision <= 1 {
+		t.Fatalf("revision did not advance: %d", e.State.Revision)
 	}
-	got, err := client.FetchState(context.Background(), n.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Membership.CertFingerprint != st.Membership.CertFingerprint {
-		t.Fatal("state fingerprint changed")
-	}
-	// Cross-provider replay must fail.
-	wrong := *inv
-	wrong.ProviderID = "pr_someone_else"
-	c2 := agent.NewProviderClient(&wrong, devicePriv)
-	c2.Endpoints = inv.TransferEndpoints
-	if _, err := c2.FetchState(context.Background(), n.ID); err == nil {
-		t.Fatal("cross-provider request accepted")
-	}
-	// Stale signed request must fail.
-	body := []byte(`{"network_id":"` + n.ID + `"}`)
-	errResp := doSigned(t, h, devicePriv, inv.ProviderID, "/v1/state", body, time.Now().Add(-time.Hour))
-	if !strings.Contains(errResp, "clock skew") {
-		t.Fatalf("expected stale error, got %s", errResp)
-	}
-}
-
-func doSigned(t *testing.T, h *harness, key ed25519.PrivateKey, providerID, path string, body []byte, at time.Time) string {
-	t.Helper()
-	host, _, _ := net.SplitHostPort(h.proxy)
-	cfg := pki.VerifyPinnedConnection(h.svc.Provider().ControlPlaneFingerprint, host)
-	cfg.NextProtos = []string{"http/1.1"}
-	raw, err := net.Dial("tcp", h.proxy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tc := tls.Client(raw, cfg)
-	if err := tc.Handshake(); err != nil {
-		t.Fatal(err)
-	}
-	tr := &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) { return tc, nil }}
-	req, _ := http.NewRequest(http.MethodPost, "https://"+h.proxy+path, strings.NewReader(string(body)))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(apiv1.HeaderAPIVersion, apiv1.Version)
-	for k, v := range signing.Headers(key, providerID, signing.PublicKeyHeader(key.Public().(ed25519.PublicKey)), http.MethodPost, path, body, at) {
-		req.Header[k] = v
-	}
-	resp, err := (&http.Client{Transport: tr}).Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
-	var e apiv1.ErrorResponse
-	_ = json.Unmarshal(b, &e)
-	return e.Message
-}
-
-func TestInviteSingleUseExpiryRevocationAndLighthouseRequirement(t *testing.T) {
-	h := newHarness(t)
-	n := h.network(t, "family")
-	if _, err := h.svc.CreateInvite(context.Background(), "family", time.Hour, "", nil, nil); err == nil {
-		t.Fatal("invite created without a lighthouse")
-	}
-	h.lighthouse(t, n, h.proxy)
-	inv := h.invite(t, "family", "")
-	c, _ := h.client(inv)
-	enroll(t, c, inv)
-	st, err := c.Enroll(context.Background(), inv, apiv1.DeviceInfo{Name: "x"}, nebulaKeyPEM(t), nil, nil)
-	if err == nil || !strings.Contains(err.Error(), apiv1.CodeUsed) {
+	// Reuse.
+	pub2, _, _ := pki.GenerateNebulaKey()
+	if _, err := h.svc.Enroll(context.Background(), apiv1.EnrollmentRequest{
+		APIVersion: apiv1.Version, NetworkID: n.ID, Token: tok,
+		Device: apiv1.DeviceInfo{Name: "x"}, NebulaPublicKey: pki.NebulaPublicPEM(pub2),
+		DevicePublicKey: e.DeviceKeyS,
+	}); err == nil || !strings.Contains(err.Error(), apiv1.CodeUsed) {
 		t.Fatalf("reused invite: %v", err)
 	}
-	_ = st
-	// Revoked invite.
-	inv2 := h.invite(t, "family", "")
-	res, _ := h.svc.Store().ListInvites(context.Background(), n.ID)
-	var revokeID string
-	for i := range res {
-		if res[i].TokenHash == ids.HashToken(inv2.Token) {
-			revokeID = res[i].ID
+	// The per-invite key is cleared after use.
+	rows, _ := h.svc.Store().ListInvites(context.Background(), n.ID)
+	for _, inv := range rows {
+		if inv.TokenHash == ids.HashToken(tok) && len(inv.EncryptedPrivateKey) != 0 {
+			t.Fatal("invite key was not cleared after enrollment")
 		}
 	}
-	if revokeID == "" {
-		t.Fatal("invite not found")
-	}
-	if err := h.svc.RevokeInvite(context.Background(), revokeID); err != nil {
-		t.Fatal(err)
-	}
-	c2, _ := h.client(inv2)
-	if _, err := c2.Enroll(context.Background(), inv2, apiv1.DeviceInfo{Name: "y"}, nebulaKeyPEM(t), nil, nil); err == nil {
-		t.Fatal("revoked invite accepted")
-	}
-	// Expired invite, inserted directly so the service clock is bypassed.
-	tok, _ := ids.Token()
-	exp := provider.Invite{ID: ids.New("inv"), NetworkID: n.ID, TokenHash: ids.HashToken(tok), ExpiresAt: time.Now().Add(-time.Minute), CreatedAt: time.Now().Add(-time.Hour)}
-	if err := h.svc.Store().CreateInvite(context.Background(), exp); err != nil {
-		t.Fatal(err)
-	}
-	expired := apiv1.Invite{APIVersion: apiv1.Version, Token: tok, ProviderID: h.svc.Provider().ID,
-		ProviderName: "Alice", NetworkID: n.ID, NetworkName: n.Name,
-		ControlPlaneFingerprint: h.svc.Provider().ControlPlaneFingerprint,
-		CAFingerprint:           activeCAFP(t, h, n.ID), TransferEndpoints: []apiv1.TransferEndpoint{{LighthouseID: "x", Address: h.proxy}}}
-	c3, _ := h.client(&expired)
-	if _, err := c3.Enroll(context.Background(), &expired, apiv1.DeviceInfo{Name: "z"}, nebulaKeyPEM(t), nil, nil); err == nil || !strings.Contains(err.Error(), apiv1.CodeExpired) {
-		t.Fatalf("expired invite: %v", err)
-	}
-}
-
-func activeCAFP(t *testing.T, h *harness, networkID string) string {
-	t.Helper()
-	ca, err := h.svc.Store().GetActiveCA(context.Background(), networkID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ca.Fingerprint
 }
 
 func TestIPv4ConflictYieldsIPv6Only(t *testing.T) {
 	h := newHarness(t)
 	n := h.network(t, "family")
-	h.lighthouse(t, n, h.proxy)
-	inv := h.invite(t, "family", "")
-	c, _ := h.client(inv)
-	st, err := c.Enroll(context.Background(), inv, apiv1.DeviceInfo{Name: "laptop"}, nebulaKeyPEM(t), []string{n.PrefixV4}, nil)
+	tok := h.inviteRow(t, n)
+	_, devPriv, _ := ed25519.GenerateKey(rand.Reader)
+	devKey := devPriv.Public().(ed25519.PublicKey)
+	pub, _, _ := pki.GenerateNebulaKey()
+	st, err := h.svc.Enroll(context.Background(), apiv1.EnrollmentRequest{
+		APIVersion: apiv1.Version, NetworkID: n.ID, Token: tok,
+		Device: apiv1.DeviceInfo{Name: "laptop"}, NebulaPublicKey: pki.NebulaPublicPEM(pub),
+		DevicePublicKey: encodeKey(devKey), ExistingPrefixes: []string{n.PrefixV4},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,75 +261,67 @@ func TestIPv4ConflictYieldsIPv6Only(t *testing.T) {
 func TestGroupChangeReissuesCertificate(t *testing.T) {
 	h := newHarness(t)
 	n := h.network(t, "family")
-	h.lighthouse(t, n, h.proxy)
-	inv := h.invite(t, "family", "")
-	c, _ := h.client(inv)
-	st := enroll(t, c, inv)
-	updated, err := h.svc.SetHostGroups(context.Background(), st.Membership.HostID, []string{"admin"})
+	tok := h.inviteRow(t, n)
+	e := h.enroll(t, n.ID, tok, "laptop")
+	updated, err := h.svc.SetHostGroups(context.Background(), e.State.Membership.HostID, []string{"admin"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.CertFingerprint == st.Membership.CertFingerprint {
+	if updated.CertFingerprint == e.State.Membership.CertFingerprint {
 		t.Fatal("group change did not reissue the certificate")
 	}
 	if len(updated.Groups) != 1 || updated.Groups[0] != "admin" {
 		t.Fatalf("groups = %v", updated.Groups)
 	}
-	if len(updated.Addresses) != len(st.Membership.OverlayIPs) {
-		t.Fatal("group change changed addresses")
+}
+
+func TestProviderPushRenewalAndExpiryRecovery(t *testing.T) {
+	h := newHarness(t)
+	n := h.network(t, "family")
+	tok := h.inviteRow(t, n)
+	e := h.enroll(t, n.ID, tok, "laptop")
+	before := e.State.Membership.CertFingerprint
+	h.svc.Now = func() time.Time { return time.Now().Add(80 * 24 * time.Hour) }
+	if err := h.svc.RunMaintenance(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	host, err := h.svc.Store().GetHost(context.Background(), e.State.Membership.HostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.CertFingerprint == before {
+		t.Fatal("provider did not push a renewal")
+	}
+	// An expired certificate is reissued the same way.
+	h.svc.Now = func() time.Time { return time.Now().Add(400 * 24 * time.Hour) }
+	if err := h.svc.RunMaintenance(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	expired, _ := h.svc.Store().GetHost(context.Background(), e.State.Membership.HostID)
+	if expired.CertFingerprint == host.CertFingerprint {
+		t.Fatal("expired certificate was not reissued")
 	}
 }
 
-func TestRenewalRevocationAndBlocklist(t *testing.T) {
+func TestRevocationAndBlocklist(t *testing.T) {
 	h := newHarness(t)
 	n := h.network(t, "family")
-	h.lighthouse(t, n, h.proxy)
-	inv := h.invite(t, "family", "")
-	c, _ := h.client(inv)
-	st := enroll(t, c, inv)
-	h.svc.Now = func() time.Time { return time.Now().Add(24 * time.Hour) }
-	devKeyHeader := base64.StdEncoding.EncodeToString(c.DeviceKey.Public().(ed25519.PublicKey))
-	dev, err := h.svc.Store().GetDeviceByKey(context.Background(), h.svc.Provider().ID, devKeyHeader)
-	if err != nil {
+	tok := h.inviteRow(t, n)
+	e := h.enroll(t, n.ID, tok, "laptop")
+	if err := h.svc.RevokeHost(context.Background(), e.State.Membership.HostID); err != nil {
 		t.Fatal(err)
-	}
-	renewed, err := h.svc.Renew(context.Background(), dev, n.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if renewed.Membership.CertFingerprint == st.Membership.CertFingerprint {
-		t.Fatal("certificate was not renewed")
-	}
-	if len(renewed.Membership.OverlayIPs) != len(st.Membership.OverlayIPs) {
-		t.Fatal("renewal changed addresses")
-	}
-	if len(renewed.Membership.Blocklist) != 0 {
-		t.Fatalf("unexpected blocklist: %v", renewed.Membership.Blocklist)
-	}
-	hostID := renewed.Membership.HostID
-	if err := h.svc.RevokeHost(context.Background(), hostID); err != nil {
-		t.Fatal(err)
-	}
-	hosts, _ := h.svc.Store().ListHosts(context.Background(), n.ID)
-	var fp string
-	for _, hh := range hosts {
-		if hh.ID == hostID {
-			fp = hh.CertFingerprint
-		}
 	}
 	bl, _ := h.svc.Store().ListBlocklist(context.Background(), n.ID)
-	if len(bl) != 1 || bl[0] != fp {
-		t.Fatalf("blocklist = %v, want %s", bl, fp)
+	if len(bl) != 1 || bl[0] != e.State.Membership.CertFingerprint {
+		t.Fatalf("blocklist = %v", bl)
 	}
 }
 
 func TestCARotationAndRetirement(t *testing.T) {
 	h := newHarness(t)
 	n := h.network(t, "family")
-	h.lighthouse(t, n, h.proxy)
-	inv := h.invite(t, "family", "")
-	c, _ := h.client(inv)
-	st := enroll(t, c, inv)
+	tok := h.inviteRow(t, n)
+	e := h.enroll(t, n.ID, tok, "laptop")
 	oldCA, _ := h.svc.Store().GetActiveCA(context.Background(), n.ID)
 	succ, err := h.svc.RotateCA(context.Background(), "family")
 	if err != nil {
@@ -485,7 +334,7 @@ func TestCARotationAndRetirement(t *testing.T) {
 	if err := h.svc.RetireCA(context.Background(), "family"); err == nil {
 		t.Fatal("retired CA with a live dependent host")
 	}
-	if err := h.svc.RevokeHost(context.Background(), st.Membership.HostID); err != nil {
+	if err := h.svc.RevokeHost(context.Background(), e.State.Membership.HostID); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.svc.RetireCA(context.Background(), "family"); err != nil {
@@ -497,143 +346,61 @@ func TestCARotationAndRetirement(t *testing.T) {
 	}
 }
 
-func TestAPIversionRejected(t *testing.T) {
-	h := newHarness(t)
-	body := []byte(`{"api_version":"0"}`)
-	req, _ := http.NewRequest(http.MethodPost, "http://"+h.addr+"/v1/enroll", strings.NewReader(string(body)))
-	req.Header.Set(apiv1.HeaderAPIVersion, "0")
-	// The device listener is TLS; use the proxy with a pin.
-	host, _, _ := net.SplitHostPort(h.proxy)
-	cfg := pki.VerifyPinnedConnection(h.svc.Provider().ControlPlaneFingerprint, host)
-	cfg.NextProtos = []string{"http/1.1"}
-	raw, err := net.Dial("tcp", h.proxy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tc := tls.Client(raw, cfg)
-	if err := tc.Handshake(); err != nil {
-		t.Fatal(err)
-	}
-	tr := &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) { return tc, nil }}
-	req, _ = http.NewRequest(http.MethodPost, "https://"+h.proxy+"/v1/enroll", strings.NewReader(string(body)))
-	req.Header.Set(apiv1.HeaderAPIVersion, "0")
-	resp, err := (&http.Client{Transport: tr}).Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 400 {
-		t.Fatalf("status %d", resp.StatusCode)
-	}
-	var e apiv1.ErrorResponse
-	json.NewDecoder(resp.Body).Decode(&e)
-	if e.Code != apiv1.CodeIncompatibleVersion || e.SupportedVersion != apiv1.Version {
-		t.Fatalf("bad error: %+v", e)
-	}
-}
-
-func TestAdminPathsUnreachableThroughDeviceAPI(t *testing.T) {
-	h := newHarness(t)
-	host, _, _ := net.SplitHostPort(h.proxy)
-	cfg := pki.VerifyPinnedConnection(h.svc.Provider().ControlPlaneFingerprint, host)
-	cfg.NextProtos = []string{"http/1.1"}
-	raw, err := net.Dial("tcp", h.proxy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tc := tls.Client(raw, cfg)
-	if err := tc.Handshake(); err != nil {
-		t.Fatal(err)
-	}
-	tr := &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) { return tc, nil }}
-	resp, err := (&http.Client{Transport: tr}).Get("https://" + h.proxy + "/admin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 404 {
-		t.Fatalf("admin path returned %d", resp.StatusCode)
-	}
-}
-
-func TestLighthouseUnderlayUpdateBumpsState(t *testing.T) {
+func TestExpiredInviteKeyIsDiscarded(t *testing.T) {
 	h := newHarness(t)
 	n := h.network(t, "family")
-	lh := h.lighthouse(t, n, h.proxy)
-	changed, err := h.svc.Store().UpdateLighthouseUnderlay(context.Background(), lh.ID, "new.example:5555", 5555)
-	if err != nil || !changed {
-		t.Fatalf("update: changed=%v err=%v", changed, err)
-	}
-	fresh, err := h.svc.Store().GetLighthouse(context.Background(), lh.ID)
-	if err != nil {
+	tok, _ := ids.Token()
+	inv := provider.Invite{ID: ids.New("inv"), NetworkID: n.ID, TokenHash: ids.HashToken(tok),
+		ExpiresAt: time.Now().Add(-time.Hour), CreatedAt: time.Now().Add(-2 * time.Hour),
+		EncryptedPrivateKey: []byte("encrypted"), EncryptionPublicKey: "pub", LighthouseID: "lh"}
+	if err := h.svc.Store().CreateInvite(context.Background(), inv); err != nil {
 		t.Fatal(err)
 	}
-	if fresh.UnderlayAddress != "new.example:5555" || fresh.UDPPort != 5555 {
-		t.Fatalf("underlay not updated: %+v", fresh)
+	if err := h.svc.RunMaintenance(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	if changed, _ := h.svc.Store().UpdateLighthouseUnderlay(context.Background(), lh.ID, "new.example:5555", 5555); changed {
-		t.Fatal("unchanged underlay reported as changed")
+	rows, _ := h.svc.Store().ListInvites(context.Background(), n.ID)
+	if len(rows) != 1 || len(rows[0].EncryptedPrivateKey) != 0 {
+		t.Fatalf("expired invite key retained: %+v", rows)
+	}
+	// A revoked invite is also terminal and must not retain its key.
+	revokedTok, _ := ids.Token()
+	revoked := provider.Invite{ID: ids.New("inv"), NetworkID: n.ID, TokenHash: ids.HashToken(revokedTok),
+		ExpiresAt: time.Now().Add(time.Hour), CreatedAt: time.Now(),
+		EncryptedPrivateKey: []byte("encrypted"), EncryptionPublicKey: "pub", LighthouseID: "lh"}
+	if err := h.svc.Store().CreateInvite(context.Background(), revoked); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.Store().RevokeInvite(context.Background(), revoked.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.RunMaintenance(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ = h.svc.Store().ListInvites(context.Background(), n.ID)
+	for _, inv := range rows {
+		if inv.ID == revoked.ID && len(inv.EncryptedPrivateKey) != 0 {
+			t.Fatalf("revoked invite key retained: %+v", inv)
+		}
 	}
 }
 
-func TestSignedRequestReplayRejected(t *testing.T) {
+func TestInviteRequiresLighthouse(t *testing.T) {
 	h := newHarness(t)
-	n := h.network(t, "family")
-	h.lighthouse(t, n, h.proxy)
-	inv := h.invite(t, "family", "")
-	c, priv := h.client(inv)
-	enroll(t, c, inv)
-
-	body, _ := json.Marshal(map[string]string{"network_id": inv.NetworkID})
-	hdr := signing.HeadersWithNonce(priv, inv.ProviderID, signing.PublicKeyHeader(priv.Public().(ed25519.PublicKey)),
-		"POST", "/v1/state", body, time.Now(), "replay-test-nonce")
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
-	send := func() int {
-		req, err := http.NewRequest("POST", "https://"+h.addr+"/v1/state", strings.NewReader(string(body)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for k, v := range hdr {
-			req.Header[k] = v
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		io.Copy(io.Discard, resp.Body)
-		return resp.StatusCode
-	}
-	if code := send(); code != http.StatusOK {
-		t.Fatalf("first signed request = %d", code)
-	}
-	if code := send(); code != http.StatusConflict {
-		t.Fatalf("replayed request = %d, want 409", code)
-	}
-}
-
-func TestSigningHelperBase64(t *testing.T) {
-	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	hdr := signing.PublicKeyHeader(priv.Public().(ed25519.PublicKey))
-	b, err := base64.StdEncoding.DecodeString(hdr)
-	if err != nil || len(b) != 32 {
-		t.Fatal("bad public key header")
+	h.network(t, "family")
+	if _, err := h.svc.CreateInvite(context.Background(), "family", time.Hour, "", nil, nil); err == nil {
+		t.Fatal("invite created without a lighthouse")
 	}
 }
 
 func TestTenHostSmoke(t *testing.T) {
 	h := newHarness(t)
 	n := h.network(t, "family")
-	h.lighthouse(t, n, h.proxy)
 	var hosts []string
 	for i := 0; i < 10; i++ {
-		inv := h.invite(t, "family", fmt.Sprintf("host%d", i))
-		c, _ := h.client(inv)
-		st := enroll(t, c, inv)
-		hosts = append(hosts, st.Membership.HostID)
-	}
-	if len(hosts) != 10 {
-		t.Fatalf("hosts = %d", len(hosts))
+		tok := h.inviteRow(t, n)
+		e := h.enroll(t, n.ID, tok, fmt.Sprintf("host%d", i))
+		hosts = append(hosts, e.State.Membership.HostID)
 	}
 	statuses, err := h.svc.HostStatuses(context.Background(), "family")
 	if err != nil {
@@ -649,67 +416,13 @@ func TestTenHostSmoke(t *testing.T) {
 	if len(bl) != 1 {
 		t.Fatalf("blocklist = %v", bl)
 	}
-	// Every other host is unaffected.
-	statuses, _ = h.svc.HostStatuses(context.Background(), "family")
-	revoked := 0
-	for _, s := range statuses {
-		if s.RevokedAt != nil {
-			revoked++
-		}
-	}
-	if revoked != 1 {
-		t.Fatalf("revoked hosts = %d", revoked)
-	}
-}
-
-func TestTenHostsAcrossTwoNetworksAndTwoLighthouses(t *testing.T) {
-	h := newHarness(t)
-	n1 := h.network(t, "family")
-	n2 := h.network(t, "lab")
-	proxy2 := startProxy(t, h.addr)
-	h.lighthouse(t, n1, h.proxy)
-	h.lighthouse(t, n2, proxy2)
-	var hosts1, hosts2 []string
-	for i := 0; i < 10; i++ {
-		network := "family"
-		if i >= 5 {
-			network = "lab"
-		}
-		inv := h.invite(t, network, fmt.Sprintf("host%d", i))
-		c, _ := h.client(inv)
-		st := enroll(t, c, inv)
-		if network == "family" {
-			hosts1 = append(hosts1, st.Membership.HostID)
-		} else {
-			hosts2 = append(hosts2, st.Membership.HostID)
-		}
-	}
-	s1, _ := h.svc.HostStatuses(context.Background(), "family")
-	s2, _ := h.svc.HostStatuses(context.Background(), "lab")
-	if len(s1) != 5 || len(s2) != 5 {
-		t.Fatalf("hosts per network: %d/%d", len(s1), len(s2))
-	}
-	if err := h.svc.RevokeHost(context.Background(), hosts1[0]); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.svc.RevokeHost(context.Background(), hosts2[0]); err != nil {
-		t.Fatal(err)
-	}
-	if bl, _ := h.svc.Store().ListBlocklist(context.Background(), n1.ID); len(bl) != 1 {
-		t.Fatalf("network 1 blocklist = %v", bl)
-	}
-	if bl, _ := h.svc.Store().ListBlocklist(context.Background(), n2.ID); len(bl) != 1 {
-		t.Fatalf("network 2 blocklist = %v", bl)
-	}
 }
 
 func TestBackupRestorePreservesInventory(t *testing.T) {
 	h := newHarness(t)
 	n := h.network(t, "family")
-	h.lighthouse(t, n, h.proxy)
-	inv := h.invite(t, "family", "")
-	c, _ := h.client(inv)
-	enroll(t, c, inv)
+	tok := h.inviteRow(t, n)
+	h.enroll(t, n.ID, tok, "laptop")
 	out := filepath.Join(t.TempDir(), "backup.tar.gz")
 	if err := provider.Backup(context.Background(), h.dir, out); err != nil {
 		t.Fatal(err)
@@ -738,9 +451,5 @@ func TestBackupRestorePreservesInventory(t *testing.T) {
 	hosts, _ := restored.Store().ListHosts(context.Background(), n.ID)
 	if len(hosts) != 1 {
 		t.Fatalf("hosts: %d", len(hosts))
-	}
-	lhs, _ := restored.Store().ListLighthouses(context.Background(), n.ID)
-	if len(lhs) != 1 {
-		t.Fatalf("lighthouses: %d", len(lhs))
 	}
 }

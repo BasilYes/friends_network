@@ -116,12 +116,11 @@ func cmdInit(args []string) error {
 	name := fs.String("name", "friendsnet", "provider display name")
 	password := fs.String("password", "", "admin password (generated when empty)")
 	admin := fs.String("admin-addr", "127.0.0.1:8444", "loopback admin address")
-	device := fs.String("device-addr", "127.0.0.1:8443", "loopback device API address")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	res, err := provider.Init(context.Background(), provider.InitOptions{Dir: *dir, ProviderName: *name,
-		AdminPassword: *password, AdminAddr: *admin, DeviceAddr: *device})
+		AdminPassword: *password, AdminAddr: *admin})
 	if err != nil {
 		return err
 	}
@@ -147,8 +146,8 @@ func cmdServe(args []string) error {
 	defer svc.Close()
 	fmt.Printf("provider %s (%s)\n", svc.Provider().Name, svc.Provider().ID)
 	fmt.Printf("control-plane fingerprint %s\n", svc.Provider().ControlPlaneFingerprint)
-	fmt.Printf("admin  http://%s\n", svc.Config().AdminAddr)
-	fmt.Printf("device https://%s (loopback only)\n", svc.Config().DeviceAddr)
+	fmt.Printf("admin  http://%s (loopback only)\n", svc.Config().AdminAddr)
+	fmt.Println("no device listener; hosts use lighthouse transfer endpoints")
 	return provider.NewServer(svc).Run(context.Background())
 }
 

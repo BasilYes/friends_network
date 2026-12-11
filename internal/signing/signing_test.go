@@ -17,83 +17,59 @@ func key(seed byte) ed25519.PrivateKey {
 	return ed25519.NewKeyFromSeed(b)
 }
 
-func TestKnownVector(t *testing.T) {
-	priv := key(1)
+func TestHostPreambleSignature(t *testing.T) {
+	priv := key(7)
+	deviceKey := PublicKeyHeader(priv.Public().(ed25519.PublicKey))
 	now := time.Unix(1700000000, 0)
-	body := []byte(`{"hello":"world"}`)
-	nonce := "test-nonce"
-	h := HeadersWithNonce(priv, "pr_alice", PublicKeyHeader(priv.Public().(ed25519.PublicKey)), "POST", "/v1/enroll", body, now, nonce)
-	canon := Canonical("pr_alice", "POST", "/v1/enroll", body, now.Unix(), nonce)
-	if want := "FNSIG1\npr_alice\nPOST\n/v1/enroll\n" + "93a23971a914e5eacbf0a8d25154cda309c3c1c72fbb9914d47c60f3cb681588\n1700000000\ntest-nonce"; canon != want {
-		t.Fatalf("canonical mismatch\ngot  %q\nwant %q", canon, want)
-	}
-	if err := Verify(priv.Public().(ed25519.PublicKey), "pr_alice", "POST", "/v1/enroll", body, h.Get(apiv1.HeaderTimestamp), h.Get(apiv1.HeaderNonce), h.Get(apiv1.HeaderSignature), now, time.Minute); err != nil {
+	sig := SignHost(priv, "pr", "nw", "lh", apiv1.PurposeState, deviceKey, "", now.Unix(), "nonce")
+	if err := VerifyHost(deviceKey, "pr", "nw", "lh", apiv1.PurposeState, "", now.Unix(), "nonce", sig, now, time.Minute); err != nil {
 		t.Fatal(err)
+	}
+	// Wrong audience.
+	if err := VerifyHost(deviceKey, "pr", "nw", "other", apiv1.PurposeState, "", now.Unix(), "nonce", sig, now, time.Minute); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("wrong lighthouse accepted: %v", err)
+	}
+	// Wrong provider.
+	if err := VerifyHost(deviceKey, "other", "nw", "lh", apiv1.PurposeState, "", now.Unix(), "nonce", sig, now, time.Minute); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("wrong provider accepted: %v", err)
+	}
+	// Missing nonce.
+	if err := VerifyHost(deviceKey, "pr", "nw", "lh", apiv1.PurposeState, "", now.Unix(), "", sig, now, time.Minute); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("missing nonce accepted: %v", err)
+	}
+	// Stale timestamp.
+	if err := VerifyHost(deviceKey, "pr", "nw", "lh", apiv1.PurposeState, "", now.Unix(), "nonce", sig, now.Add(2*time.Minute), time.Minute); !errors.Is(err, ErrStale) {
+		t.Fatalf("stale preamble accepted: %v", err)
+	}
+	// Tampered purpose.
+	if err := VerifyHost(deviceKey, "pr", "nw", "lh", apiv1.PurposeEnroll, "", now.Unix(), "nonce", sig, now, time.Minute); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("tampered purpose accepted: %v", err)
 	}
 }
 
-func TestMissingNonceRejected(t *testing.T) {
+func TestHostPreambleBindsInviteHash(t *testing.T) {
 	priv := key(9)
-	now := time.Now()
-	body := []byte("{}")
-	h := HeadersWithNonce(priv, "pr_alice", PublicKeyHeader(priv.Public().(ed25519.PublicKey)), "POST", "/v1/state", body, now, "")
-	err := Verify(priv.Public().(ed25519.PublicKey), "pr_alice", "POST", "/v1/state", body, h.Get(apiv1.HeaderTimestamp), "", h.Get(apiv1.HeaderSignature), now, time.Minute)
-	if !errors.Is(err, ErrInvalidSignature) {
-		t.Fatalf("expected invalid signature, got %v", err)
-	}
-}
-
-func TestNonceChangesSignature(t *testing.T) {
-	priv := key(10)
-	now := time.Now()
-	body := []byte("{}")
-	a := HeadersWithNonce(priv, "pr_alice", PublicKeyHeader(priv.Public().(ed25519.PublicKey)), "POST", "/v1/state", body, now, "one")
-	b := HeadersWithNonce(priv, "pr_alice", PublicKeyHeader(priv.Public().(ed25519.PublicKey)), "POST", "/v1/state", body, now, "two")
-	if a.Get(apiv1.HeaderSignature) == b.Get(apiv1.HeaderSignature) {
-		t.Fatal("nonce did not change the signature")
-	}
-}
-
-func TestCrossProviderReplayFails(t *testing.T) {
-	priv := key(2)
-	now := time.Now()
-	body := []byte("{}")
-	h := Headers(priv, "pr_alice", PublicKeyHeader(priv.Public().(ed25519.PublicKey)), "POST", "/v1/state", body, now)
-	err := Verify(priv.Public().(ed25519.PublicKey), "pr_bob", "POST", "/v1/state", body, h.Get(apiv1.HeaderTimestamp), h.Get(apiv1.HeaderNonce), h.Get(apiv1.HeaderSignature), now, time.Minute)
-	if !errors.Is(err, ErrInvalidSignature) {
-		t.Fatalf("expected invalid signature, got %v", err)
-	}
-}
-
-func TestEndpointChangeDoesNotInvalidate(t *testing.T) {
-	priv := key(3)
-	now := time.Now()
-	body := []byte("{}")
-	h := Headers(priv, "pr_alice", PublicKeyHeader(priv.Public().(ed25519.PublicKey)), "GET", "/v1/state", body, now)
-	// The signature never contains the transfer endpoint. Verify it as if the
-	// request had arrived through a different lighthouse.
-	if err := Verify(priv.Public().(ed25519.PublicKey), "pr_alice", "GET", "/v1/state", body, h.Get(apiv1.HeaderTimestamp), h.Get(apiv1.HeaderNonce), h.Get(apiv1.HeaderSignature), now, time.Minute); err != nil {
+	deviceKey := PublicKeyHeader(priv.Public().(ed25519.PublicKey))
+	now := time.Unix(1700000000, 0)
+	sig := SignHost(priv, "pr", "nw", "lh", apiv1.PurposeEnroll, deviceKey, "hash", now.Unix(), "nonce")
+	if err := VerifyHost(deviceKey, "pr", "nw", "lh", apiv1.PurposeEnroll, "hash", now.Unix(), "nonce", sig, now, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func TestStaleRequestRejected(t *testing.T) {
-	priv := key(4)
-	now := time.Now()
-	h := Headers(priv, "pr_alice", PublicKeyHeader(priv.Public().(ed25519.PublicKey)), "GET", "/v1/state", nil, now.Add(-time.Hour))
-	err := Verify(priv.Public().(ed25519.PublicKey), "pr_alice", "GET", "/v1/state", nil, h.Get(apiv1.HeaderTimestamp), h.Get(apiv1.HeaderNonce), h.Get(apiv1.HeaderSignature), now, time.Minute)
-	if !errors.Is(err, ErrStale) {
-		t.Fatalf("expected stale error, got %v", err)
+	if err := VerifyHost(deviceKey, "pr", "nw", "lh", apiv1.PurposeEnroll, "other", now.Unix(), "nonce", sig, now, time.Minute); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("different invite hash accepted: %v", err)
 	}
 }
 
-func TestTamperedBodyRejected(t *testing.T) {
-	priv := key(5)
-	now := time.Now()
-	body := []byte(`{"a":1}`)
-	h := Headers(priv, "pr_alice", PublicKeyHeader(priv.Public().(ed25519.PublicKey)), "POST", "/v1/state", body, now)
-	err := Verify(priv.Public().(ed25519.PublicKey), "pr_alice", "POST", "/v1/state", []byte(`{"a":2}`), h.Get(apiv1.HeaderTimestamp), h.Get(apiv1.HeaderNonce), h.Get(apiv1.HeaderSignature), now, time.Minute)
-	if !errors.Is(err, ErrInvalidSignature) {
-		t.Fatalf("expected invalid signature, got %v", err)
+func TestNonceIsRandom(t *testing.T) {
+	a, err := NewNonce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewNonce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a == "" || a == b {
+		t.Fatal("nonces are not random")
 	}
 }

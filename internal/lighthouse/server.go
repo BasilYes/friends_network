@@ -29,6 +29,7 @@ type Instance struct {
 	tunnels   map[string]*activeTunnel
 	listeners map[int]net.Listener
 	limiter   *rateLimiter
+	replays   *replayCache
 	transfers int
 
 	httpSrv  *http.Server
@@ -45,9 +46,11 @@ type pendingClaim struct {
 }
 
 type activeTunnel struct {
-	mux  *tunnel.Mux
-	stop chan struct{}
-	once sync.Once
+	mux      *tunnel.Mux
+	stop     chan struct{}
+	done     chan struct{}
+	previous *activeTunnel
+	once     sync.Once
 }
 
 func (t *activeTunnel) close() {
@@ -58,10 +61,28 @@ func (t *activeTunnel) close() {
 		if t.stop != nil {
 			close(t.stop)
 		}
+		if t.done != nil {
+			close(t.done)
+		}
 		if t.mux != nil {
 			t.mux.CloseAll()
 		}
 	})
+}
+
+func (t *activeTunnel) isClosed() bool {
+	if t == nil {
+		return true
+	}
+	if t.done == nil {
+		return false
+	}
+	select {
+	case <-t.done:
+		return true
+	default:
+		return false
+	}
 }
 
 // Open loads an initialized lighthouse instance.
@@ -75,9 +96,13 @@ func Open(dir string) (*Instance, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load lighthouse state: %w", err)
 	}
+	if state.Cache == nil {
+		state.Cache = &Cache{}
+	}
+	state.Cache.ensure()
 	return &Instance{cfg: cfg, paths: paths, state: state,
 		pending: map[string]*pendingClaim{}, tunnels: map[string]*activeTunnel{}, listeners: map[int]net.Listener{},
-		limiter: newRateLimiter()}, nil
+		limiter: newRateLimiter(), replays: newReplayCache()}, nil
 }
 
 // Config returns the instance config.
@@ -134,6 +159,7 @@ func (i *Instance) Run(ctx context.Context) error {
 	errCh := make(chan error, 2)
 	go func() { errCh <- i.httpSrv.ServeTLS(ln, "", "") }()
 	go func() { errCh <- i.adminSrv.Serve(adminLn) }()
+	go i.maintenance(ctx)
 
 	// Restore an existing provider binding.
 	i.mu.Lock()
@@ -392,26 +418,11 @@ func (i *Instance) acceptTransfer(port int, ln net.Listener) {
 		if err != nil {
 			return
 		}
-		i.mu.Lock()
-		binding := i.state.Provider
-		var at *activeTunnel
-		for _, t := range i.tunnels {
-			at = t
-			break
-		}
-		i.mu.Unlock()
-		if binding == nil || at == nil || at.mux == nil {
-			conn.Close()
-			continue
-		}
 		if !i.acquireTransfer() {
 			conn.Close()
 			continue
 		}
-		tc := &trackedConn{Conn: conn, release: i.releaseTransfer}
-		if _, err := at.mux.Open(tc); err != nil {
-			tc.Close()
-		}
+		go i.handleHostConn(&trackedConn{Conn: conn, release: i.releaseTransfer})
 	}
 }
 
@@ -475,23 +486,42 @@ func (i *Instance) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	mux := tunnel.NewMux(w, rc.Flush, nil, func(payload []byte) ([]byte, error) {
 		return i.handleControl(payload)
 	})
-	at := &activeTunnel{mux: mux, stop: make(chan struct{})}
+	at := &activeTunnel{mux: mux, stop: make(chan struct{}), done: make(chan struct{})}
 	i.mu.Lock()
-	if old := i.tunnels[binding.ProviderID]; old != nil && old != at {
-		old.close()
-	}
+	old := i.tunnels[binding.ProviderID]
+	at.previous = old
 	i.tunnels[binding.ProviderID] = at
 	i.mu.Unlock()
+	if old != nil {
+		// A short-lived CLI process may open its own tunnel to publish an
+		// invite. Keep the long-lived tunnel alive while the new one proves it
+		// stays connected, so the provider is not briefly unreachable.
+		go func() {
+			time.Sleep(5 * time.Second)
+			i.mu.Lock()
+			stillCurrent := i.tunnels[binding.ProviderID] == at
+			i.mu.Unlock()
+			if stillCurrent {
+				old.close()
+			}
+		}()
+	}
 	defer func() {
 		i.mu.Lock()
 		if i.tunnels[binding.ProviderID] == at {
-			delete(i.tunnels, binding.ProviderID)
+			if at.previous != nil && !at.previous.isClosed() {
+				i.tunnels[binding.ProviderID] = at.previous
+			} else {
+				delete(i.tunnels, binding.ProviderID)
+			}
 		}
 		i.mu.Unlock()
 		at.close()
 	}()
 	done := make(chan error, 1)
 	go func() { done <- mux.Run(r.Body) }()
+	// Deliver observations batched while the provider was disconnected.
+	go i.reportObservations(context.Background())
 	select {
 	case <-at.stop:
 	case <-done:
