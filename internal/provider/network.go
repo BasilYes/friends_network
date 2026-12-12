@@ -34,42 +34,24 @@ func SanitizeName(s string) string {
 	return s
 }
 
-// RandomPrefixes creates a random IPv6 /64 ULA and IPv4 /24.
+// RandomPrefixes creates a random IPv6 /64 ULA inside fd00::/8 and a random
+// IPv4 /24 inside 10.0.0.0/8.
 func RandomPrefixes() (v6 netip.Prefix, v4 netip.Prefix, err error) {
-	var b [8]byte
+	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return v6, v4, err
 	}
-	// fd00::/8 ULA with 40 random bits of global ID and a 16-bit subnet.
-	ip6 := make([]byte, 16)
+	// fd00::/8 leaves 56 random bits in the /64 (40-bit global ID plus
+	// 16-bit subnet).
+	var ip6 [16]byte
 	ip6[0] = 0xfd
 	copy(ip6[1:8], b[:7])
-	v6 = netip.PrefixFrom(netip.AddrFrom16([16]byte(ip6)), 64)
+	v6 = netip.PrefixFrom(netip.AddrFrom16(ip6), 64)
 
-	for i := 0; i < 100; i++ {
-		if _, err := rand.Read(b[:2]); err != nil {
-			return v6, v4, err
-		}
-		first := int(b[0])%223 + 1
-		if first == 10 || first == 127 || first == 0 {
-			continue
-		}
-		if first >= 224 {
-			continue
-		}
-		if first == 172 && b[1] >= 16 && b[1] <= 31 {
-			continue
-		}
-		if first == 192 && b[1] == 168 {
-			continue
-		}
-		if first == 169 && b[1] == 254 {
-			continue
-		}
-		v4 = netip.PrefixFrom(netip.AddrFrom4([4]byte{byte(first), b[1], 0, 0}), 24)
-		return v6, v4, nil
-	}
-	return v6, v4, fmt.Errorf("could not generate a non-private IPv4 prefix")
+	// 10.0.0.0/8 leaves 16 random bits for the /24: the second and third
+	// octets. The fourth octet is the zero network address.
+	v4 = netip.PrefixFrom(netip.AddrFrom4([4]byte{10, b[8], b[9], 0}), 24)
+	return v6, v4, nil
 }
 
 // CreateNetwork creates a network with a fresh CA and random dual-stack

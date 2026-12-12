@@ -23,6 +23,34 @@ func overlayHosts(t *testing.T, addrs []netip.Prefix) (v4 netip.Prefix, v6 netip
 	return v4, v6
 }
 
+func TestRandomPrefixesStayInPrivateRanges(t *testing.T) {
+	ula := netip.MustParsePrefix("fd00::/8")
+	private4 := netip.MustParsePrefix("10.0.0.0/8")
+	seen4 := map[netip.Prefix]bool{}
+	for i := 0; i < 128; i++ {
+		v6, v4, err := RandomPrefixes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v6.Bits() != 64 || v4.Bits() != 24 {
+			t.Fatalf("prefix lengths = %d/%d, want 64/24", v6.Bits(), v4.Bits())
+		}
+		if !ula.Contains(v6.Addr()) {
+			t.Fatalf("IPv6 prefix %s is outside fd00::/8", v6)
+		}
+		if !private4.Contains(v4.Addr()) {
+			t.Fatalf("IPv4 prefix %s is outside 10.0.0.0/8", v4)
+		}
+		if v6.Masked() != v6 || v4.Masked() != v4 {
+			t.Fatalf("prefixes contain host bits: %s %s", v6, v4)
+		}
+		seen4[v4] = true
+	}
+	if len(seen4) < 2 {
+		t.Fatal("IPv4 prefixes are not randomized")
+	}
+}
+
 func TestAllocateLighthouseAddressesFirstGetsHostOne(t *testing.T) {
 	svc := newTestService(t)
 	ctx := context.Background()

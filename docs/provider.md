@@ -107,7 +107,8 @@ fnd ca rotate --network family
 fnd ca retire --network family
 ```
 
-A network gets a random IPv6 ULA `/64` and a random IPv4 `/24` at creation.
+A network gets a random IPv6 ULA `/64` inside `fd00::/8` and a random IPv4
+`/24` inside `10.0.0.0/8` at creation.
 Invites are refused until the network has at least one registered lighthouse.
 Deleting a network with active hosts is refused.
 
