@@ -35,6 +35,11 @@ type Instance struct {
 	httpSrv  *http.Server
 	adminSrv *http.Server
 	closed   bool
+
+	systemd       bool
+	child         *childSupervisor
+	logf          func(string, ...any)
+	warnedSystemd bool
 }
 
 type pendingClaim struct {
@@ -102,7 +107,8 @@ func Open(dir string) (*Instance, error) {
 	state.Cache.ensure()
 	return &Instance{cfg: cfg, paths: paths, state: state,
 		pending: map[string]*pendingClaim{}, tunnels: map[string]*activeTunnel{}, listeners: map[int]net.Listener{},
-		limiter: newRateLimiter(), replays: newReplayCache()}, nil
+		limiter: newRateLimiter(), replays: newReplayCache(),
+		systemd: systemdAvailable(), logf: logToStderr}, nil
 }
 
 // Config returns the instance config.
@@ -197,6 +203,7 @@ func (i *Instance) Close() {
 	i.listeners = map[int]net.Listener{}
 	tunnels := i.tunnels
 	i.tunnels = map[string]*activeTunnel{}
+	child := i.child
 	i.mu.Unlock()
 	for _, t := range tunnels {
 		t.close()
@@ -212,6 +219,11 @@ func (i *Instance) Close() {
 	if i.adminSrv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		i.adminSrv.Shutdown(ctx)
+		cancel()
+	}
+	if child != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), childStopTimeout)
+		child.Close(ctx)
 		cancel()
 	}
 }

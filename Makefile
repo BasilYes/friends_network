@@ -4,8 +4,11 @@ LDFLAGS := -s -w -X github.com/basilyes/friends_network/internal/version.Version
 BIN := bin
 DIST := dist
 ARCHES := amd64 arm64
+IMAGE_NAME ?= friendsnet/fnl
+LIGHTHOUSE_ARCHES ?= $(ARCHES)
 
-.PHONY: all build test test-docker test-e2e-docker test-e2e-nebula vet dist clean install-check deb rpm
+.PHONY: all build test test-docker test-e2e-docker test-e2e-nebula vet dist clean install-check deb rpm \
+	lighthouse-image dist-lighthouse test-lighthouse-image
 
 all: build
 
@@ -47,6 +50,44 @@ dist: clean
 	done
 	cd $(DIST) && sha256sum *.tar.gz > SHA256SUMS
 	@echo "artifacts in $(DIST)"
+
+# Per-architecture lighthouse container archives. `type=docker` produces an
+# archive that `docker load` accepts on both classic and containerd daemons.
+lighthouse-image:
+	@mkdir -p $(DIST)/lighthouse
+	@for arch in $(LIGHTHOUSE_ARCHES); do \
+	  echo "building lighthouse image for linux/$$arch"; \
+	  docker buildx build --platform linux/$$arch \
+	    --build-arg VERSION=$(VERSION) \
+	    -f deploy/docker/Dockerfile.fnl \
+	    -t $(IMAGE_NAME):$(VERSION)-linux-$$arch \
+	    --output type=docker,dest=$(DIST)/lighthouse/friendsnet-lighthouse-$(VERSION)-linux-$$arch.tar \
+	    . || exit 1; \
+	done
+	@echo "lighthouse image archives in $(DIST)/lighthouse"
+
+# Offline bundle: image archive, compose file, environment example, guides, and
+# checksums, wrapped in a tarball per architecture.
+dist-lighthouse: lighthouse-image
+	@for arch in $(LIGHTHOUSE_ARCHES); do \
+	  name=friendsnet-lighthouse-$(VERSION)-linux-$$arch; \
+	  dir=$(DIST)/$$name; \
+	  img=$$name.tar; \
+	  rm -rf $$dir; mkdir -p $$dir; \
+	  cp $(DIST)/lighthouse/$$img $$dir/$$img; \
+	  cp deploy/compose/lighthouse.yml $$dir/compose.yml; \
+	  cp deploy/compose/lighthouse.env.example $$dir/lighthouse.env.example; \
+	  sed -i "s|^FNL_IMAGE=.*|FNL_IMAGE=$(IMAGE_NAME):$(VERSION)-linux-$$arch|" $$dir/lighthouse.env.example; \
+	  cp docs/enrollment-guide.md $$dir/enrollment-guide.md; \
+	  cp docs/lighthouse-docker.md $$dir/lighthouse-docker.md; \
+	  (cd $$dir && sha256sum $$img compose.yml lighthouse.env.example enrollment-guide.md lighthouse-docker.md > SHA256SUMS); \
+	  (cd $(DIST) && tar czf $$name.tar.gz $$name); \
+	done
+	@echo "lighthouse bundles in $(DIST)"
+
+# Container smoke test; requires a Docker daemon.
+test-lighthouse-image:
+	./scripts/smoke-lighthouse-image.sh
 
 # nfpm is optional; install from https://nfpm.goreleaser.com/ if you want deb/rpm.
 deb rpm:

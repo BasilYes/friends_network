@@ -42,6 +42,14 @@ sudo -u friendsnet fnd invite create --network family --name alice-laptop --grou
 
 ## Public lighthouse host
 
+The recommended path is the release container bundle; see
+[`lighthouse-docker.md`](lighthouse-docker.md) for the image, environment, ports,
+hardening, and firewall details. The native install below remains supported when
+you want `fnl` and Nebula under systemd.
+
+For the complete provider, lighthouse, invite, and device flow, see
+[`enrollment-guide.md`](enrollment-guide.md).
+
 Firewall (adjust ports):
 
 ```bash

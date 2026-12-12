@@ -20,6 +20,20 @@
 - [x] A real-Nebula multi-container test enrolls two devices, creates TUN
       interfaces, and pings them over IPv4 and IPv6, including across a
       provider outage (`make test-e2e-nebula`).
+- [x] `make lighthouse-image` builds a per-architecture `type=docker` archive
+      with the release version; each archive loads with `docker load` and
+      `fnl version` reports that version.
+- [x] The loaded image reports the pinned Nebula version with
+      `nebula -version` and runs as UID/GID 10001 with `id`.
+- [x] `make dist-lighthouse` produces
+      `dist/friendsnet-lighthouse-<version>-linux-<arch>.tar.gz` bundles
+      containing the image archive, compose file, environment example, guides,
+      and `SHA256SUMS`; extraction and `sha256sum -c` pass.
+- [x] `docker compose config` accepts the shipped compose and environment
+      example, and a fresh named volume starts, passes `fnl health`, and keeps
+      state across a restart.
+- [x] `scripts/smoke-lighthouse-image.sh` passes on a clean Docker host
+      (`make test-lighthouse-image`).
 - [x] Known limitations are listed (Linux v1, no mobile, no subnet router/exit
       node, no HA provider, manual CA rotation only).
 

@@ -1,18 +1,47 @@
+# Production lighthouse service. Load the release image first
+# (`docker load -i friendsnet-lighthouse-<version>-linux-<arch>.tar`) or build it
+# with `make lighthouse-image`, then copy `lighthouse.env.example` to `.env` and
+# edit it before `docker compose up -d`.
+#
+# The admin endpoint binds container loopback only and is never published; use
+# `docker compose exec lighthouse fnl ...` for operator commands.
 services:
   lighthouse:
-    build:
-      context: ../..
-      dockerfile: deploy/docker/Dockerfile.fnl
-    image: friendsnet/fnl:dev
-    container_name: friendsnet-lighthouse
+    image: ${FNL_IMAGE:-friendsnet/fnl:latest}
+    container_name: ${FNL_CONTAINER_NAME:-friendsnet-lighthouse}
     restart: unless-stopped
-    command: ["serve", "--dir", "/var/lib/friendsnet/lighthouse/lh1"]
-    network_mode: host
+    user: "10001:10001"
+    read_only: true
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+    environment:
+      FNL_DIR: /var/lib/friendsnet/lighthouse
+      FNL_PUBLIC_HOST: ${FNL_PUBLIC_HOST:?set FNL_PUBLIC_HOST in lighthouse.env}
+      FNL_NAME: ${FNL_NAME:-lighthouse}
+      FNL_CLAIM_PORT: ${FNL_CLAIM_PORT:-9443}
+      FNL_TRANSFER_PORT: ${FNL_TRANSFER_PORT:-20000}
+      FNL_UDP_PORT: ${FNL_UDP_PORT:-4242}
+      FNL_AUTO_INIT: ${FNL_AUTO_INIT:-1}
+    ports:
+      # Host and container numbers are identical: the transfer address and the
+      # Nebula underlay are derived from the configured ports.
+      - "${FNL_CLAIM_PORT:-9443}:${FNL_CLAIM_PORT:-9443}/tcp"
+      - "${FNL_TRANSFER_PORT:-20000}:${FNL_TRANSFER_PORT:-20000}/tcp"
+      - "${FNL_UDP_PORT:-4242}:${FNL_UDP_PORT:-4242}/udp"
     volumes:
       - lighthouse-state:/var/lib/friendsnet/lighthouse
-    # network_mode host is used because the transfer port range and Nebula UDP
-    # ports are dynamic/configured. Open 9443/tcp, 20000-20100/tcp and 4242/udp
-    # in the host firewall.
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "fnl", "health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
 volumes:
   lighthouse-state:

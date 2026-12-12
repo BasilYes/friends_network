@@ -130,15 +130,43 @@ fnl init --dir /var/lib/friendsnet/lighthouse/lh2 --name lh2 \
   --transfer-start 20200 --transfer-end 20250 --udp-port 4342
 ```
 
+## Nebula process ownership
+
+`fnl` resolves who runs Nebula at startup, in this order:
+
+1. **Configured commands win.** If `nebula_start_command`,
+   `nebula_reload_command`, or `nebula_stop_command` is set in `config.json`,
+   `fnl` runs those commands and never starts its own child. systemd deployments
+   use this path, for example:
+
+   ```json
+   {
+     "nebula_start_command": "systemctl restart friendsnet-lighthouse-nebula@lh1",
+     "nebula_reload_command": "systemctl reload-or-restart friendsnet-lighthouse-nebula@lh1",
+     "nebula_stop_command": "systemctl stop friendsnet-lighthouse-nebula@lh1"
+   }
+   ```
+
+2. **A running systemd init owns Nebula when no command is set.** `fnl` checks
+   for `systemctl` in `PATH` and `/run/systemd/system`, starts no child, and
+   logs a one-line warning that the deployment unit is responsible for Nebula.
+
+3. **Otherwise `fnl` supervises Nebula itself.** This is the container path: no
+   commands are configured and no systemd init runs. `fnl` starts
+   `nebula -config <dir>/nebula/config.yml` as a child process only after
+   `nebula -test` accepts the rendered configuration, sends `SIGHUP` when a
+   provider publishes an update, and stops the child with `SIGTERM` (escalating
+   to `SIGKILL` after a timeout) on revocation and shutdown. An unexpected exit
+   is restarted with a 1-second doubling backoff capped at 30 seconds, reset
+   after a stable run. The child inherits `fnl`'s stdout and stderr.
+
+`nebula -test` runs automatically when a `nebula` binary is present; otherwise
+structural validation is performed. The final `nebula/config.yml` is written
+atomically, so a running child always reads a complete file.
+
 ## Deployment
 
 See `deploy/systemd/friendsnet-lighthouse@.service` and
-`deploy/compose/lighthouse.yml`. Open the claim/tunnel TCP port, the transfer
-TCP range, and the Nebula UDP port in the host firewall. Do not expose the admin
-listener.
-
-The Nebula process is owned by the deployment unit. Configure
-`nebula_start_command` and `nebula_reload_command` in the instance config (for
-example `systemctl restart friendsnet-lighthouse-nebula@lh1`) so provisioning
-can start or reload it. `nebula -test` is run automatically when a `nebula`
-binary is present; otherwise structural validation is performed.
+`docs/lighthouse-docker.md` for the container bundle. Open the claim/tunnel TCP
+port, the transfer TCP range, and the Nebula UDP port in the host firewall. Do
+not expose the admin listener.

@@ -268,7 +268,9 @@ func (i *Instance) applyConfig(ctx context.Context, cfg *apiv1.LighthouseConfig)
 		}
 	}
 	finalConfig := filepath.Join(i.paths.ConfigDir, "config.yml")
-	if err := os.WriteFile(finalConfig, []byte(RenderNebulaConfig(cfg, i.paths.ConfigDir, finalConfig)), 0o600); err != nil {
+	// Write the final configuration atomically so a reader never observes a
+	// partial file between promotion and reload.
+	if err := writeAtomic(finalConfig, []byte(RenderNebulaConfig(cfg, i.paths.ConfigDir, finalConfig)), 0o600); err != nil {
 		return err
 	}
 	return i.runNebula(ctx, i.state.Provisioned)
@@ -296,14 +298,32 @@ func (i *Instance) testConfig(ctx context.Context, configPath string) error {
 }
 
 func (i *Instance) runNebula(ctx context.Context, reload bool) error {
+	switch i.supervisionMode() {
+	case supervisionCommands:
+		return i.runNebulaCommands(ctx, reload)
+	case supervisionSystemd:
+		// The configuration is installed atomically; the deployment unit owns
+		// process supervision. Never call systemctl implicitly from a test or
+		// an unprivileged operator process.
+		i.warnSystemd()
+		return nil
+	default:
+		child := i.ensureChild()
+		if reload {
+			child.Reload()
+		} else {
+			child.Start()
+		}
+		return nil
+	}
+}
+
+func (i *Instance) runNebulaCommands(ctx context.Context, reload bool) error {
 	cmdline := i.cfg.NebulaStartCommand
 	if reload && i.cfg.NebulaReloadCommand != "" {
 		cmdline = i.cfg.NebulaReloadCommand
 	}
 	if cmdline == "" {
-		// The configuration is installed atomically; the deployment unit owns
-		// process supervision. Never call systemctl implicitly from a test or
-		// an unprivileged operator process.
 		return nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -324,6 +344,10 @@ func (i *Instance) RevokeProvider() (newClaimURL string, err error) {
 }
 
 func (i *Instance) revokeProvider(reason string) (newClaimURL string, err error) {
+	// Stop supervision before the association is removed so a supervised Nebula
+	// never keeps running past the binding it serves. A stop failure is reported
+	// after the state is cleaned up so revocation still completes.
+	stopErr := i.stopNebula(context.Background())
 	i.mu.Lock()
 	for _, t := range i.tunnels {
 		t.close()
@@ -348,7 +372,7 @@ func (i *Instance) revokeProvider(reason string) (newClaimURL string, err error)
 	if err != nil {
 		return "", err
 	}
-	if stopErr := i.stopNebula(context.Background()); stopErr != nil {
+	if stopErr != nil {
 		return "", fmt.Errorf("stop nebula: %w", stopErr)
 	}
 	_ = reason
@@ -356,6 +380,25 @@ func (i *Instance) revokeProvider(reason string) (newClaimURL string, err error)
 }
 
 func (i *Instance) stopNebula(ctx context.Context) error {
+	switch i.supervisionMode() {
+	case supervisionCommands:
+		return i.stopNebulaCommands(ctx)
+	case supervisionSystemd:
+		return nil
+	default:
+		i.mu.Lock()
+		child := i.child
+		i.mu.Unlock()
+		if child == nil {
+			return nil
+		}
+		cctx, cancel := context.WithTimeout(ctx, childStopTimeout)
+		defer cancel()
+		return child.Stop(cctx)
+	}
+}
+
+func (i *Instance) stopNebulaCommands(ctx context.Context) error {
 	cmdline := i.cfg.NebulaStopCommand
 	if cmdline == "" {
 		return nil

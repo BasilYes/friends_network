@@ -1,7 +1,9 @@
 # Friend quickstart
 
 This assumes a provider (Alice) and a public lighthouse (lh1) are already
-running, and Alice has sent you an invite link.
+running, and Alice has sent you an invite link. To set up the provider and
+lighthouse yourself, use the [enrollment guide](enrollment-guide.md); for a
+container lighthouse, see the [container guide](lighthouse-docker.md).
 
 ## 1. Install the agent
 

@@ -261,6 +261,39 @@ func TestRevocationStopsNebula(t *testing.T) {
 	}
 }
 
+func TestRevocationStopsNebulaBeforeRemovingAssociation(t *testing.T) {
+	dir, _ := initInstance(t)
+	inst, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst.state.Provider = &ProviderBinding{ProviderID: "p", NetworkID: "n", TransferPort: 1}
+	if err := SaveState(inst.paths.StatePath, inst.state); err != nil {
+		t.Fatal(err)
+	}
+	before := filepath.Join(t.TempDir(), "state-at-stop.json")
+	// The stop command snapshots the on-disk state while it runs; the binding
+	// must still be present at that point.
+	inst.cfg.NebulaStopCommand = `cp "$FNL_DIR/state.json" ` + before
+	if _, err := inst.RevokeProvider(); err != nil {
+		t.Fatal(err)
+	}
+	stopped, err := LoadState(before)
+	if err != nil {
+		t.Fatalf("stop command did not observe state: %v", err)
+	}
+	if stopped.Provider == nil {
+		t.Fatal("association was removed before Nebula was stopped")
+	}
+	after, err := LoadState(inst.paths.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Provider != nil {
+		t.Fatal("provider association was not removed")
+	}
+}
+
 func TestInvalidConfigKeepsLastKnownGood(t *testing.T) {
 	cfg, inst := testConfig(t)
 	if err := os.MkdirAll(inst.paths.ConfigDir, 0o700); err != nil {

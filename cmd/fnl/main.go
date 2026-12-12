@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/basilyes/friends_network/internal/lighthouse"
@@ -46,6 +48,8 @@ func run(args []string) error {
 		return cmdServe(rest)
 	case "status":
 		return cmdStatus(rest)
+	case "health":
+		return cmdHealth(rest)
 	case "claim":
 		return cmdClaim(rest)
 	case "revoke":
@@ -69,6 +73,7 @@ Usage:
   fnl init --public-host HOST [--dir DIR] [--name NAME] [--claim-port N]
   fnl serve [--dir DIR]
   fnl status [--json]
+  fnl health [--dir DIR]
   fnl claim ls
   fnl claim accept ID
   fnl claim reject ID
@@ -125,7 +130,9 @@ func cmdServe(args []string) error {
 	if st.Provider != nil {
 		fmt.Printf("provider %s (%s) transfer port %d\n", st.Provider.ProviderName, st.Provider.ProviderID, st.Provider.TransferPort)
 	}
-	return inst.Run(context.Background())
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	return inst.Run(ctx)
 }
 
 func adminBase(dir string) (string, error) {
@@ -207,6 +214,32 @@ func cmdStatus(args []string) error {
 	}
 	for _, p := range st.PendingClaims {
 		fmt.Printf("pending claim: %s provider=%s (%s) fp=%s\n", p.ID, p.ProviderName, p.ProviderID, p.ControlPlaneFingerprint)
+	}
+	return nil
+}
+
+// cmdHealth is a liveness probe for the loopback admin endpoint. Unlike
+// `fnl status` it never falls back to reading local state, so it reports a dead
+// control plane as unhealthy.
+func cmdHealth(args []string) error {
+	fs := flag.NewFlagSet("health", flag.ContinueOnError)
+	dir := fs.String("dir", defaultDir(), "")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	base, err := adminBase(*dir)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(base + "/status")
+	if err != nil {
+		return fmt.Errorf("lighthouse admin is not reachable: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+		return fmt.Errorf("lighthouse admin returned %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 	return nil
 }
