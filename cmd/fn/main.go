@@ -244,6 +244,23 @@ func ifStr(b bool, s string) string {
 	return ""
 }
 
+// daemonBackoffCap bounds how long the daemon waits between passes when every
+// membership is unreachable.
+const daemonBackoffCap = 15 * time.Minute
+
+// nextDaemonWait returns the sleep before the next daemon pass and the backoff
+// to carry forward. An all-unreachable pass doubles the backoff up to the cap;
+// any reachable membership resets it to the poll interval.
+func nextDaemonWait(allDown bool, interval, backoff time.Duration) (wait, next time.Duration) {
+	if !allDown {
+		return interval, interval
+	}
+	if backoff < daemonBackoffCap {
+		return backoff, backoff * 2
+	}
+	return backoff, backoff
+}
+
 func cmdDaemon(args []string) error {
 	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
 	dir := fs.String("dir", defaultDir(), "")
@@ -257,7 +274,8 @@ func cmdDaemon(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	backoff := time.Duration(*interval) * time.Second
+	intervalDur := time.Duration(*interval) * time.Second
+	backoff := intervalDur
 	for {
 		results := a.Sync(ctx, "")
 		allDown := len(results) > 0
@@ -269,15 +287,8 @@ func cmdDaemon(args []string) error {
 				allDown = false
 			}
 		}
-		wait := time.Duration(*interval) * time.Second
-		if allDown {
-			wait = backoff
-			if backoff < 15*time.Minute {
-				backoff *= 2
-			}
-		} else {
-			backoff = time.Duration(*interval) * time.Second
-		}
+		var wait time.Duration
+		wait, backoff = nextDaemonWait(allDown, intervalDur, backoff)
 		select {
 		case <-ctx.Done():
 			return nil

@@ -85,12 +85,13 @@ type Mux struct {
 	onAccept  func(id uint64) (io.ReadWriteCloser, error)
 	onControl func([]byte) ([]byte, error)
 
-	mu        sync.Mutex
-	nextID    uint64
-	streams   map[uint64]*Stream
-	controlMu sync.Mutex
-	controlCh chan []byte
-	closed    bool
+	mu             sync.Mutex
+	nextID         uint64
+	streams        map[uint64]*Stream
+	controlMu      sync.Mutex
+	controlCh      chan []byte
+	controlPending bool
+	closed         bool
 }
 
 // NewMux creates a mux. onAccept is called for streams opened by the peer;
@@ -143,10 +144,18 @@ func (m *Mux) Run(r io.Reader) error {
 				}
 				_ = m.send(FrameControl, 0, append([]byte{1}, resp...))
 			case 1: // response
-				select {
-				case m.controlCh <- f.Payload[1:]:
-				default:
+				// Only queue responses that belong to a waiting Control
+				// exchange. An answer to a Notify, or a late answer after a
+				// Control timed out, has no waiter; dropping it here keeps a
+				// later exchange from consuming a stale response.
+				m.mu.Lock()
+				if m.controlPending {
+					select {
+					case m.controlCh <- f.Payload[1:]:
+					default:
+					}
 				}
+				m.mu.Unlock()
 			}
 		case FramePing:
 			_ = m.send(FramePing, 0, f.Payload)
@@ -233,22 +242,41 @@ func (m *Mux) closeStream(id uint64, notify bool) {
 	}
 }
 
+// controlTimeout bounds the wait for a peer's control response.
+var controlTimeout = 30 * time.Second
+
 // Control sends a control message and waits for a response.
 func (m *Mux) Control(payload []byte) ([]byte, error) {
 	m.controlMu.Lock()
 	defer m.controlMu.Unlock()
+	// Drop a late answer to a previous exchange (for example a peer's
+	// answer to a Notify) so it cannot be mistaken for this one.
+	select {
+	case <-m.controlCh:
+	default:
+	}
+	// Mark the exchange in flight before the request leaves so a fast peer
+	// cannot answer before the response path is armed.
+	m.mu.Lock()
+	m.controlPending = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.controlPending = false
+		m.mu.Unlock()
+	}()
 	if err := m.send(FrameControl, 0, append([]byte{0}, payload...)); err != nil {
 		return nil, err
 	}
-	// The peer's response is delivered as a control frame and mirrored into
-	// controlCh by Run. Consume the next one.
+	// The peer's response is delivered as a control frame and mirrored
+	// into controlCh by Run while this exchange is in flight.
 	select {
 	case resp := <-m.controlCh:
 		if len(resp) == 0 {
 			return nil, nil
 		}
 		return resp, nil
-	case <-time.After(30 * time.Second):
+	case <-time.After(controlTimeout):
 		return nil, fmt.Errorf("control response timed out")
 	}
 }

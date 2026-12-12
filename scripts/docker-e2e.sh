@@ -241,6 +241,13 @@ claim_one() {
   in_c "$lh" fnl claim accept --dir /state/lighthouse "$id" >/dev/null \
     || die "operator approval for $id failed"
   wait "$pid" || die "claim command for $prov failed: $(cat "$logfile")"
+  # The claim CLI's tunnel is short-lived and dies with the process. Drain
+  # it so the later "tunnel is online" check observes the provider's
+  # long-running serve process reconnecting, not the dying claim tunnel.
+  for _ in $(seq 1 20); do
+    if in_c "$lh" sh -c 'fnl status --dir /state/lighthouse --json | grep -q "\"tunnel_online\": false'; then break; fi
+    sleep 0.1
+  done
   ok "claim approved: $prov -> $lh ($id)"
 }
 
@@ -263,14 +270,14 @@ assert_contains "$status_lh_b" '"provider_name": "Bob"' "lh-b bound to Bob"
 assert_contains "$status_lh_a" '"transfer_address": "lh-a:20000"' "lh-a advertises a public transfer endpoint"
 assert_contains "$status_lh_b" '"transfer_address": "lh-b:20000"' "lh-b advertises a public transfer endpoint"
 
-# A used claim code cannot be redeemed by another provider.
+# An already-claimed lighthouse refuses a second claim: the lighthouse
+# rejects the duplicate binding before it even validates the code itself.
 reuse_out=$(in_c prov-b fnd lighthouse claim --dir /state/provider --network lab "$CLAIM_A" 2>&1) && reuse_rc=0 || reuse_rc=$?
-[[ $reuse_rc -ne 0 ]] && ok "used claim code is rejected" || bad "used claim code was accepted"
+[[ $reuse_rc -ne 0 ]] && ok "already-claimed lighthouse rejects a second claim" || bad "already-claimed lighthouse accepted a second claim"
 
 # ---------------------------------------------------------------------------
 log "invites, fingerprint pinning, and enrollment"
 invite_b=$(in_c prov-a fnd invite create --dir /state/provider --network family --name laptop-b --groups friends | sed -n '1p')
-sleep 1
 read -r cp_a ca_a < <(invite_fps "$invite_b")
 [[ -n $cp_a && -n $ca_a ]] || die "could not parse invite fingerprints"
 
@@ -295,7 +302,6 @@ assert_contains "$status_b" '"transfer_endpoint": "lh-a:20000"' "dev-b used the 
 # A third device first pins the wrong control plane and proves the invite
 # survives, then enrolls correctly.
 invite_c=$(in_c prov-a fnd invite create --dir /state/provider --network family --name laptop-c --groups friends | sed -n '1p')
-sleep 1
 read -r cp_c ca_c < <(invite_fps "$invite_c")
 join_c_bad=$(in_c dev-c fn join --dir /state/agent --yes --name laptop-c \
   --expected-cp "sha256:0000000000000000000000000000000000000000000000000000000000000000" \
@@ -310,7 +316,6 @@ in_c dev-c fn join --dir /state/agent --yes --name laptop-c \
 ok "dev-c enrolled after the failed pin attempt"
 
 invite_a=$(in_c prov-a fnd invite create --dir /state/provider --network family --name laptop-a --groups friends | sed -n '1p')
-sleep 1
 read -r cp_a2 ca_a2 < <(invite_fps "$invite_a")
 in_c dev-a fn join --dir /state/agent --yes --name laptop-a \
   --expected-cp "$cp_a2" --expected-ca "$ca_a2" "$invite_a" >"$E2E_ROOT/join-a.log" 2>&1 \
@@ -318,7 +323,6 @@ in_c dev-a fn join --dir /state/agent --yes --name laptop-a \
 ok "dev-a joined provider A"
 
 invite_lab=$(in_c prov-b fnd invite create --dir /state/provider --network lab --name laptop-a-lab --groups friends | sed -n '1p')
-sleep 1
 read -r cp_b ca_b < <(invite_fps "$invite_lab")
 in_c dev-a fn join --dir /state/agent --yes --name laptop-a-lab \
   --expected-cp "$cp_b" --expected-ca "$ca_b" "$invite_lab" >"$E2E_ROOT/join-lab.log" 2>&1 \

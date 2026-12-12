@@ -133,3 +133,114 @@ func TestIncompatibleError(t *testing.T) {
 		t.Fatalf("message does not name supported version: %s", e.Message)
 	}
 }
+
+func TestErrorResponseError(t *testing.T) {
+	e := APIError(CodeNotFound, "host revoked")
+	if e.Code != CodeNotFound || e.Message != "host revoked" {
+		t.Fatalf("bad error: %+v", e)
+	}
+	if got, want := e.Error(), "not_found: host revoked"; got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+	inc := Incompatible("0")
+	if got := inc.Error(); !strings.Contains(got, CodeIncompatibleVersion+": ") || !strings.Contains(got, Version) {
+		t.Fatalf("Incompatible().Error() = %q", got)
+	}
+}
+
+func TestStateTopLevelFieldsAreFrozen(t *testing.T) {
+	// Provider state must stay free of device-local fields: no paths, TUN
+	// devices, listen ports, firewall rules, DNS, unsafe routes or hooks
+	// (see AGENTS.md). This test fails whenever a new top-level key appears
+	// in the State JSON. Adding a legitimate provider-owned field requires
+	// consciously extending the allowlists below; adding a device-local one
+	// (tun_dev, listen_port, config_path, ...) must be rejected outright.
+	in := State{
+		APIVersion:              Version,
+		ProviderID:              "pr_1",
+		ProviderName:            "Alice",
+		NetworkID:               "nw_1",
+		NetworkName:             "family",
+		ControlPlaneFingerprint: "sha256:abc",
+		ControlPlanePublicKey:   "cp-key",
+		AllowedCIDRs:            []string{"fd12::/64", "10.1.2.0/24"},
+		GroupsCatalog:           []string{"admin", "friends"},
+		Membership: Membership{
+			HostID:          "host_1",
+			DeviceID:        "dev_1",
+			HostName:        "alice-laptop",
+			OverlayIPs:      []string{"fd12::5/64"},
+			Groups:          []string{"admin"},
+			CertPEM:         "pem",
+			CABundlePEM:     []string{"ca"},
+			Blocklist:       []string{"ff"},
+			CertFingerprint: "fp",
+			NotBefore:       time.Unix(50, 0).UTC(),
+			NotAfter:        time.Unix(100, 0).UTC(),
+		},
+		Lighthouses:       []Lighthouse{{ID: "lh_1", OverlayIPs: []string{"fd12::1/64"}, Underlay: "lh:4242"}},
+		TransferEndpoints: []TransferEndpoint{{LighthouseID: "lh_1", Address: "lh:20001"}},
+		Hosts:             []string{"alice-laptop", "desktop"},
+		Revision:          42,
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	wantTop := map[string]bool{
+		"api_version": true, "provider_id": true, "provider_name": true,
+		"network_id": true, "network_name": true,
+		"control_plane_fingerprint": true, "control_plane_public_key": true,
+		"allowed_cidrs": true, "groups_catalog": true, "membership": true,
+		"lighthouses": true, "transfer_endpoints": true, "hosts": true, "revision": true,
+	}
+	got := map[string]bool{}
+	for k := range doc {
+		got[k] = true
+	}
+	for k := range wantTop {
+		if !got[k] {
+			t.Fatalf("field %q disappeared from the State JSON; update the allowlist only if the removal was intended", k)
+		}
+	}
+	for k := range got {
+		if !wantTop[k] {
+			t.Fatalf("new top-level State field %q: provider state must not gain device-local fields (paths, TUN, listen port, DNS, unsafe routes, hooks, firewall)", k)
+		}
+	}
+
+	var mem map[string]json.RawMessage
+	if err := json.Unmarshal(doc["membership"], &mem); err != nil {
+		t.Fatal(err)
+	}
+	wantMembership := map[string]bool{
+		"host_id": true, "device_id": true, "host_name": true, "overlay_ips": true,
+		"groups": true, "cert_pem": true, "ca_bundle_pem": true, "blocklist": true,
+		"cert_fingerprint": true, "not_after": true, "not_before": true,
+	}
+	if len(mem) != len(wantMembership) {
+		t.Fatalf("membership gained or lost fields: %v", keys(mem))
+	}
+	for k := range wantMembership {
+		if _, ok := mem[k]; !ok {
+			t.Fatalf("membership field %q disappeared", k)
+		}
+	}
+	for k := range mem {
+		if !wantMembership[k] {
+			t.Fatalf("new membership field %q: device-local fields do not belong in provider state", k)
+		}
+	}
+}
+
+func keys(m map[string]json.RawMessage) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}

@@ -1,0 +1,622 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/basilyes/friends_network/internal/agent"
+	"github.com/basilyes/friends_network/internal/agentconfig"
+	"github.com/basilyes/friends_network/internal/apiv1"
+	"github.com/basilyes/friends_network/internal/invite"
+)
+
+// deadLoopbackAddr returns a loopback address with nothing listening on it.
+func deadLoopbackAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+// captureStdout runs fn with os.Stdout replaced by a pipe and returns what it
+// printed.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	defer func() {
+		os.Stdout = old
+		w.Close()
+	}()
+	done := make(chan string, 1)
+	go func() {
+		b, _ := io.ReadAll(r)
+		r.Close()
+		done <- string(b)
+	}()
+	fn()
+	w.Close()
+	return <-done
+}
+
+// runCaptured runs one fn command and captures its standard output.
+func runCaptured(t *testing.T, args []string) (string, error) {
+	t.Helper()
+	var out string
+	var err error
+	out = captureStdout(t, func() { err = run(args) })
+	return out, err
+}
+
+// withStdin replaces os.Stdin with input for the duration of fn.
+func withStdin(t *testing.T, input string, fn func()) {
+	t.Helper()
+	old := os.Stdin
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdin = r
+	defer func() {
+		os.Stdin = old
+		r.Close()
+	}()
+	if _, err := w.WriteString(input); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fn()
+}
+
+// cliInviteLink encodes a structurally valid invite for Alice/family whose
+// transfer endpoint is endpoint.
+func cliInviteLink(t *testing.T, endpoint string) string {
+	t.Helper()
+	inv := apiv1.Invite{APIVersion: apiv1.Version, Token: "t", ProviderID: "p", ProviderName: "Alice",
+		NetworkID: "n", NetworkName: "family", ControlPlaneFingerprint: "sha256:cp",
+		ControlPlanePublicKey: "cp-key", InviteEncryptionPublicKey: "enc-key", CAFingerprint: "sha256:ca",
+		TransferEndpoints: []apiv1.TransferEndpoint{{LighthouseID: "lh", Address: endpoint}},
+		ExpiresAt:         time.Now().Add(time.Hour)}
+	link, err := invite.Encode(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return link
+}
+
+// cliState is a provider state that passes agent.ValidateState.
+func cliState() *apiv1.State {
+	return &apiv1.State{
+		APIVersion: apiv1.Version, ProviderID: "p", ProviderName: "Alice",
+		NetworkID: "n", NetworkName: "family", ControlPlaneFingerprint: "sha256:cp",
+		AllowedCIDRs:  []string{"fd12:3456:789a::/64"},
+		GroupsCatalog: []string{"friends"}, Hosts: []string{"laptop", "desktop"},
+		Membership: apiv1.Membership{HostID: "host_1", HostName: "laptop",
+			OverlayIPs: []string{"fd12:3456:789a::5/128"}, Groups: []string{"friends"},
+			CertPEM: "cert", CABundlePEM: []string{"ca"}, CertFingerprint: "fp",
+			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour)},
+		Lighthouses:       []apiv1.Lighthouse{{ID: "lh1", OverlayIPs: []string{"fd12:3456:789a::1/128"}, Underlay: "lh.example:4242"}},
+		TransferEndpoints: []apiv1.TransferEndpoint{{LighthouseID: "lh1", Address: "lh.example:20001"}},
+		Revision:          2,
+	}
+}
+
+// seedAgent opens an agent directory holding one Alice/family membership with
+// applied state, its provider record, and membership key material. mutate may
+// adjust records or guardrails before the config is saved.
+func seedAgent(t *testing.T, mutate func(a *agent.Agent)) string {
+	t.Helper()
+	dir := t.TempDir()
+	a, err := agent.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := cliState()
+	if _, err := a.Keys.MembershipKey("p-n"); err != nil {
+		t.Fatal(err)
+	}
+	a.Cfg.Memberships = append(a.Cfg.Memberships, agentconfig.Membership{
+		Key: "p-n", ProviderID: "p", NetworkID: "n", NetworkName: "family",
+		HostName: "laptop", TUN: "fn0", Service: "friendsnet-nebula@p-n.service",
+		Revision: st.Revision, OverlayIPs: st.Membership.OverlayIPs, Groups: st.Membership.Groups,
+		State: st,
+	})
+	a.Cfg.Providers = append(a.Cfg.Providers, agentconfig.Provider{
+		ID: "p", Name: "Alice", NetworkID: "n", NetworkName: "family",
+		ControlPlaneFingerprint: "sha256:cp", CAFingerprint: "sha256:ca",
+		TransferEndpoints: st.TransferEndpoints,
+	})
+	if mutate != nil {
+		mutate(a)
+	}
+	if err := a.Save(); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestDefaultDirHonorsEnv(t *testing.T) {
+	t.Setenv("FN_DIR", "/srv/fn")
+	if got := defaultDir(); got != "/srv/fn" {
+		t.Fatalf("defaultDir() = %q, want FN_DIR", got)
+	}
+	t.Setenv("FN_DIR", "")
+	if got, want := defaultDir(), "./data/fn"; got != want {
+		t.Fatalf("defaultDir() = %q, want %q", got, want)
+	}
+}
+
+func TestVersionCommand(t *testing.T) {
+	out, err := runCaptured(t, []string{"version"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "fn ") {
+		t.Fatalf("version output: %q", out)
+	}
+}
+
+func TestRunDispatch(t *testing.T) {
+	if err := run(nil); err == nil || !strings.Contains(err.Error(), "missing command") {
+		t.Fatalf("empty invocation: %v", err)
+	}
+	for _, cmd := range []string{"help", "-h", "--help"} {
+		if err := run([]string{cmd}); err != nil {
+			t.Fatalf("%s: %v", cmd, err)
+		}
+	}
+	if err := run([]string{"wat"}); err == nil || !strings.Contains(err.Error(), `unknown command "wat"`) {
+		t.Fatalf("unknown command: %v", err)
+	}
+}
+
+func TestJoinNonInteractiveRequiresBothPins(t *testing.T) {
+	link := cliInviteLink(t, deadLoopbackAddr(t))
+	cases := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{name: "no pins", args: []string{"--yes"}, wantErr: "requires both --expected-cp and --expected-ca"},
+		{name: "only control plane", args: []string{"--yes", "--expected-cp", "sha256:cp"}, wantErr: "requires both --expected-cp and --expected-ca"},
+		{name: "only CA", args: []string{"--yes", "--expected-ca", "sha256:ca"}, wantErr: "requires both --expected-cp and --expected-ca"},
+		{name: "both pins proceed past validation", args: []string{"--yes", "--expected-cp", "sha256:cp", "--expected-ca", "sha256:ca"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			args := append([]string{"join", "--dir", dir}, tc.args...)
+			args = append(args, link)
+			err := run(args)
+			if tc.wantErr != "" {
+				// The gate must fire before any network dialing.
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("pin gate: %v", err)
+				}
+				return
+			}
+			// With both pins the flow continues until enrollment, which
+			// fails on this synthetic invite's unusable encryption key.
+			if err == nil {
+				t.Fatal("synthetic enrollment succeeded")
+			}
+			if strings.Contains(err.Error(), "expected-cp") {
+				t.Fatalf("stopped at the pin gate: %v", err)
+			}
+			if _, statErr := os.Stat(filepath.Join(dir, "memberships", "p-n", "nebula.key")); statErr != nil {
+				t.Fatalf("membership keys were not prepared: %v", statErr)
+			}
+		})
+	}
+}
+
+func TestJoinFingerprintMismatchStopsBeforeDialing(t *testing.T) {
+	link := cliInviteLink(t, deadLoopbackAddr(t))
+	cases := []struct {
+		name    string
+		flag    string
+		value   string
+		wantErr string
+	}{
+		{name: "CA pin", flag: "--expected-ca", value: "sha256:evil-ca", wantErr: "CA fingerprint mismatch"},
+		{name: "control-plane pin", flag: "--expected-cp", value: "sha256:evil-cp", wantErr: "control-plane fingerprint mismatch"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"join", "--dir", t.TempDir(), "--yes"}
+			if tc.flag == "--expected-ca" {
+				args = append(args, "--expected-cp", "sha256:cp")
+			} else {
+				args = append(args, "--expected-ca", "sha256:ca")
+			}
+			args = append(args, tc.flag, tc.value, link)
+			err := run(args)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("mismatched pin accepted: %v", err)
+			}
+		})
+	}
+}
+
+func TestJoinRejectsMalformedInvite(t *testing.T) {
+	cases := []struct {
+		name    string
+		url     string
+		wantErr string
+	}{
+		{name: "no URL", url: "", wantErr: "usage: fn join URL"},
+		{name: "not an invite payload", url: "hello", wantErr: "invite"},
+		{name: "invalid base64 fragment", url: "friendsnet://join#!!!", wantErr: "invite"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"join", "--dir", t.TempDir(),
+				"--yes", "--expected-cp", "sha256:cp", "--expected-ca", "sha256:ca"}
+			if tc.url != "" {
+				args = append(args, tc.url)
+			}
+			err := run(args)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("malformed invite accepted: %v", err)
+			}
+		})
+	}
+}
+
+func TestJoinInteractivePreviewPrintsTrustAnchors(t *testing.T) {
+	endpoint := deadLoopbackAddr(t)
+	link := cliInviteLink(t, endpoint)
+	dir := t.TempDir()
+	var out string
+	var err error
+	withStdin(t, "n\n", func() {
+		out = captureStdout(t, func() {
+			err = run([]string{"join", "--dir", dir, link})
+		})
+	})
+	if err == nil || !strings.Contains(err.Error(), "enrollment cancelled") {
+		t.Fatalf("declined prompt: %v", err)
+	}
+	// The owner must see both trust anchors before anything is enrolled.
+	for _, want := range []string{
+		"Provider:            Alice",
+		"Network:             family",
+		"Control-plane pin:   sha256:cp",
+		"CA fingerprint:      sha256:ca",
+		"Transfer endpoints:  " + endpoint,
+		"Enroll this device? [y/N]",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("preview output missing %q:\n%s", want, out)
+		}
+	}
+	// Answering yes moves past the prompt; this synthetic invite then fails at
+	// its unusable encryption key, still without touching the network.
+	withStdin(t, "y\n", func() {
+		out = captureStdout(t, func() {
+			err = run([]string{"join", "--dir", dir, link})
+		})
+	})
+	if err == nil {
+		t.Fatal("synthetic enrollment succeeded")
+	}
+	if strings.Contains(err.Error(), "enrollment cancelled") {
+		t.Fatalf("the yes answer did not move past the prompt: %v", err)
+	}
+}
+
+func TestStatusCommand(t *testing.T) {
+	out, err := runCaptured(t, []string{"status", "--dir", t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "no memberships") {
+		t.Fatalf("empty status output:\n%s", out)
+	}
+
+	dir := seedAgent(t, nil)
+	out, err = runCaptured(t, []string{"status", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Alice/family", "host: laptop", "tun: fn0",
+		"service: friendsnet-nebula@p-n.service", "control-plane: sha256:cp", "ca: sha256:ca"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("status missing %q:\n%s", want, out)
+		}
+	}
+
+	out, err = runCaptured(t, []string{"status", "--json", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st agent.Status
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		t.Fatalf("status JSON: %v\n%s", err, out)
+	}
+	if len(st.Providers) != 1 || st.Providers[0].Name != "Alice" {
+		t.Fatalf("providers = %+v", st.Providers)
+	}
+	if len(st.Memberships) != 1 || st.Memberships[0].HostName != "laptop" {
+		t.Fatalf("memberships = %+v", st.Memberships)
+	}
+}
+
+func TestProviderLS(t *testing.T) {
+	for _, bad := range [][]string{{"provider"}, {"provider", "bogus"}} {
+		if err := run(bad); err == nil || !strings.Contains(err.Error(), "usage: fn provider ls") {
+			t.Fatalf("provider args %v accepted: %v", bad, err)
+		}
+	}
+	out, err := runCaptured(t, []string{"provider", "ls", "--dir", t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "" {
+		t.Fatalf("empty listing printed %q", out)
+	}
+
+	dir := seedAgent(t, nil)
+	out, err = runCaptured(t, []string{"provider", "ls", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Alice", "family", "provider=p",
+		"control-plane: sha256:cp", "ca: sha256:ca", "endpoints: lh.example:20001"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("provider ls missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestSyncReportsUnreachableProvider(t *testing.T) {
+	dead := deadLoopbackAddr(t)
+	dir := t.TempDir()
+	a, err := agent.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Keys.MembershipKey("p-n"); err != nil {
+		t.Fatal(err)
+	}
+	a.Cfg.Memberships = append(a.Cfg.Memberships, agentconfig.Membership{
+		Key: "p-n", ProviderID: "p", NetworkID: "n", NetworkName: "family",
+	})
+	a.Cfg.Providers = append(a.Cfg.Providers, agentconfig.Provider{
+		ID: "p", Name: "Alice", NetworkID: "n",
+		TransferEndpoints: []apiv1.TransferEndpoint{{LighthouseID: "lh", Address: dead}},
+	})
+	if err := a.Save(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCaptured(t, []string{"sync", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "p-n\tprovider unreachable\trev=0") {
+		t.Fatalf("unreachable membership not reported:\n%s", out)
+	}
+	out, err = runCaptured(t, []string{"sync", "--membership", "p-n", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "p-n\tprovider unreachable\trev=0") {
+		t.Fatalf("membership filter lost the report:\n%s", out)
+	}
+	out, err = runCaptured(t, []string{"sync", "--membership", "other", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "p-n") {
+		t.Fatalf("unknown membership filter still synced:\n%s", out)
+	}
+}
+
+func TestLeaveCommand(t *testing.T) {
+	dir := seedAgent(t, nil)
+	out, err := runCaptured(t, []string{"leave", "--dir", dir, "Alice/family"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "left Alice/family") {
+		t.Fatalf("leave output: %q", out)
+	}
+	// A later invocation sees no membership at all.
+	out, err = runCaptured(t, []string{"status", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "no memberships") {
+		t.Fatalf("membership survived leave:\n%s", out)
+	}
+	if err := run([]string{"leave", "--dir", dir, "Bob/other"}); err == nil ||
+		!strings.Contains(err.Error(), "membership Bob/other not found") {
+		t.Fatalf("unknown membership left: %v", err)
+	}
+	if err := run([]string{"leave", "--dir", dir, "Alice"}); err == nil ||
+		!strings.Contains(err.Error(), "usage: fn leave") {
+		t.Fatalf("missing network accepted: %v", err)
+	}
+}
+
+func TestExposeLifecycle(t *testing.T) {
+	dir := seedAgent(t, func(a *agent.Agent) {
+		// Keep the apply path hermetic: no nebula binary is looked up, and
+		// reload and health commands succeed without systemd.
+		a.Cfg.Guardrails.ConfigTestPath = "no-such-nebula-configtest-binary"
+		a.Cfg.Guardrails.ReloadCommand = "true %s"
+		a.Cfg.Guardrails.RestartCommand = "true %s"
+		a.Cfg.Guardrails.StatusCommand = "echo active"
+	})
+	out, err := runCaptured(t, []string{"expose", "ls", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "ssh") {
+		t.Fatalf("empty listing printed %q", out)
+	}
+
+	out, err = runCaptured(t, []string{"expose", "add", "--network", "family", "--service", "ssh",
+		"--port", "22", "--allow", "friends", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "exposure added and applied") {
+		t.Fatalf("add output: %q", out)
+	}
+	out, err = runCaptured(t, []string{"expose", "ls", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "family\tssh\t22/tcp\tallow=friends") {
+		t.Fatalf("listing missing the new entry:\n%s", out)
+	}
+	cfgPath := filepath.Join(dir, "memberships", "p-n", "config.yml")
+	cfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cfg), "port: 22") || !strings.Contains(string(cfg), `group: "friends"`) {
+		t.Fatalf("exposure not rendered into the instance config:\n%s", cfg)
+	}
+	out, err = runCaptured(t, []string{"status", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "expose ssh 22/tcp to [friends]") {
+		t.Fatalf("status does not report the effective exposure:\n%s", out)
+	}
+
+	// A group outside the provider catalog is refused and nothing is saved.
+	err = run([]string{"expose", "add", "--network", "family", "--service", "web",
+		"--port", "80", "--allow", "nope", "--dir", dir})
+	if err == nil || !strings.Contains(err.Error(), "unknown group") {
+		t.Fatalf("unknown group accepted: %v", err)
+	}
+	out, _ = runCaptured(t, []string{"expose", "ls", "--dir", dir})
+	if strings.Contains(out, "web") {
+		t.Fatalf("refused entry was saved:\n%s", out)
+	}
+
+	out, err = runCaptured(t, []string{"expose", "rm", "--network", "family", "--service", "ssh", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "removed 1 exposure(s)") {
+		t.Fatalf("rm output: %q", out)
+	}
+	out, err = runCaptured(t, []string{"expose", "ls", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "ssh") {
+		t.Fatalf("entry survived removal:\n%s", out)
+	}
+	cfg, err = os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(cfg), "port: 22") {
+		t.Fatalf("instance config still carries the removed exposure:\n%s", cfg)
+	}
+
+	out, err = runCaptured(t, []string{"expose", "rm", "--network", "ghost", "--service", "ssh", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "removed 0 exposure(s)") {
+		t.Fatalf("rm on an unknown network: %q", out)
+	}
+
+	if err := run([]string{"expose"}); err == nil || !strings.Contains(err.Error(), "expose subcommand required") {
+		t.Fatalf("bare expose accepted: %v", err)
+	}
+	if err := run([]string{"expose", "bogus", "--dir", dir}); err == nil || !strings.Contains(err.Error(), "unknown expose subcommand") {
+		t.Fatalf("unknown subcommand accepted: %v", err)
+	}
+}
+
+func TestNextDaemonWait(t *testing.T) {
+	interval := 60 * time.Second
+	cases := []struct {
+		name        string
+		allDown     bool
+		backoff     time.Duration
+		wantWait    time.Duration
+		wantBackoff time.Duration
+	}{
+		{name: "first unreachable pass waits the interval", allDown: true, backoff: interval,
+			wantWait: interval, wantBackoff: 2 * interval},
+		{name: "backoff doubles", allDown: true, backoff: 2 * interval,
+			wantWait: 2 * interval, wantBackoff: 4 * interval},
+		{name: "backoff doubles from eight minutes", allDown: true, backoff: 8 * time.Minute,
+			wantWait: 8 * time.Minute, wantBackoff: 16 * time.Minute},
+		{name: "backoff stops growing at the cap", allDown: true, backoff: 16 * time.Minute,
+			wantWait: 16 * time.Minute, wantBackoff: 16 * time.Minute},
+		{name: "backoff at exactly the cap stays", allDown: true, backoff: daemonBackoffCap,
+			wantWait: daemonBackoffCap, wantBackoff: daemonBackoffCap},
+		{name: "a reachable membership resets the backoff", allDown: false, backoff: 16 * time.Minute,
+			wantWait: interval, wantBackoff: interval},
+		{name: "no memberships polls at the interval", allDown: false, backoff: interval,
+			wantWait: interval, wantBackoff: interval},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wait, next := nextDaemonWait(tc.allDown, interval, tc.backoff)
+			if wait != tc.wantWait {
+				t.Fatalf("wait = %v, want %v", wait, tc.wantWait)
+			}
+			if next != tc.wantBackoff {
+				t.Fatalf("backoff = %v, want %v", next, tc.wantBackoff)
+			}
+		})
+	}
+}
+
+func TestDaemonArgumentValidation(t *testing.T) {
+	if err := run([]string{"daemon", "--interval", "x", "--dir", t.TempDir()}); err == nil {
+		t.Fatal("invalid interval accepted")
+	}
+	// An agent directory occupied by a regular file must fail before the
+	// daemon loop starts.
+	occupied := filepath.Join(t.TempDir(), "occupied")
+	if err := os.WriteFile(occupied, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"daemon", "--dir", occupied}); err == nil {
+		t.Fatal("unusable agent directory accepted")
+	}
+}
+
+func TestCLIStringHelpers(t *testing.T) {
+	if got := firstNonEmpty("", "unreachable"); got != "unreachable" {
+		t.Fatalf("firstNonEmpty = %q", got)
+	}
+	if got := firstNonEmpty("provider refused", "unreachable"); got != "provider refused" {
+		t.Fatalf("firstNonEmpty = %q", got)
+	}
+	if got := ifStr(true, " applied"); got != " applied" {
+		t.Fatalf("ifStr = %q", got)
+	}
+	if got := ifStr(false, " applied"); got != "" {
+		t.Fatalf("ifStr = %q", got)
+	}
+}

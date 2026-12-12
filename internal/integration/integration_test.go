@@ -10,10 +10,11 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"go.uber.org/goleak"
 
 	"github.com/basilyes/friends_network/internal/agent"
 	"github.com/basilyes/friends_network/internal/apiv1"
@@ -39,20 +40,51 @@ type stack struct {
 	provider       *provider.Service
 	agent          *agent.Agent
 	lights         []*lighthouse.Instance
-	ctx            context.Context
-	cancel         context.CancelFunc
 	providerCtx    context.Context
 	providerCancel context.CancelFunc
 	adminAddr      string
 	claimURLs      []string
+	// runs tracks every background Run goroutine so cleanup can stop and
+	// await each one before the test returns.
+	runs []backgroundRun
+}
+
+type backgroundRun struct {
+	cancel context.CancelFunc
+	done   <-chan struct{}
+}
+
+// startTracked runs fn in a goroutine whose exit the stack's cleanup waits
+// for, so no server goroutine outlives the test.
+func (s *stack) startTracked(fn func(ctx context.Context)) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	s.runs = append(s.runs, backgroundRun{cancel: cancel, done: done})
+	go func() {
+		defer close(done)
+		fn(ctx)
+	}()
+	return ctx, cancel
+}
+
+// stop cancels and awaits every tracked background goroutine.
+func (s *stack) stop() {
+	for _, r := range s.runs {
+		r.cancel()
+	}
+	for _, r := range s.runs {
+		select {
+		case <-r.done:
+		case <-time.After(10 * time.Second):
+			// Leave the goroutine running; goleak reports it.
+			return
+		}
+	}
 }
 
 func newStack(t *testing.T) *stack {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	pctx, pcancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	t.Cleanup(pcancel)
+	s := &stack{}
 
 	pdir := t.TempDir()
 	adminPort := freePort(t)
@@ -67,7 +99,12 @@ func newStack(t *testing.T) *stack {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { psvc.Close() })
-	go provider.NewServer(psvc).Run(pctx)
+	s.providerCtx, s.providerCancel = s.startTracked(func(ctx context.Context) {
+		provider.NewServer(psvc).Run(ctx)
+	})
+	// Registered last so LIFO teardown stops and awaits the servers before
+	// the service itself is closed.
+	t.Cleanup(s.stop)
 	waitPort(t, adminPort)
 
 	adir := t.TempDir()
@@ -78,9 +115,11 @@ func newStack(t *testing.T) *stack {
 	ag.RunConfigTest = func(string) error { return nil }
 	ag.RunCommand = func(string, ...string) error { return nil }
 	ag.RunStatus = func(string) (string, error) { return "active", nil }
+	s.provider = psvc
+	s.agent = ag
 
-	return &stack{provider: psvc, agent: ag, ctx: ctx, cancel: cancel,
-		providerCtx: pctx, providerCancel: pcancel, adminAddr: adminAddr}
+	s.adminAddr = adminAddr
+	return s
 }
 
 func (s *stack) addLighthouse(t *testing.T) *lighthouse.Instance {
@@ -103,7 +142,7 @@ func (s *stack) addLighthouse(t *testing.T) *lighthouse.Instance {
 		t.Fatal(err)
 	}
 	t.Cleanup(inst.Close)
-	go inst.Run(s.ctx)
+	s.startTracked(func(ctx context.Context) { inst.Run(ctx) })
 	waitPort(t, claimPort)
 	s.lights = append(s.lights, inst)
 	s.claimURLs = append(s.claimURLs, res.ClaimURL)
@@ -305,8 +344,9 @@ func TestOfflineCacheAndEnrollmentRefusal(t *testing.T) {
 		}
 	}
 	// Restart the provider; the same invite can now be used.
-	s.providerCtx, s.providerCancel = context.WithCancel(context.Background())
-	go provider.NewServer(s.provider).Run(s.providerCtx)
+	s.providerCtx, s.providerCancel = s.startTracked(func(ctx context.Context) {
+		provider.NewServer(s.provider).Run(ctx)
+	})
 	waitFor(t, "tunnel online again", func() bool { return light.Status().TunnelOnline })
 	// The observation recorded during the offline sync is batched at the
 	// lighthouse and delivered once the provider reconnects.
@@ -623,6 +663,240 @@ func TestClaimCodeRotationInvalidatesPreviousCode(t *testing.T) {
 	waitFor(t, "tunnel online", func() bool { return light.Status().TunnelOnline })
 }
 
+// rotateClaimCode rotates a lighthouse's claim code through the admin
+// endpoint and returns the fresh claim URL.
+func rotateClaimCode(t *testing.T, light *lighthouse.Instance) string {
+	t.Helper()
+	resp, err := http.Post("http://"+light.Config().AdminAddr+"/claim-code", "application/json", strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("claim-code rotation returned %d: %s", resp.StatusCode, body)
+	}
+	var rotated struct {
+		ClaimURL string `json:"claim_url"`
+	}
+	if err := json.Unmarshal(body, &rotated); err != nil {
+		t.Fatal(err)
+	}
+	if rotated.ClaimURL == "" {
+		t.Fatal("rotation did not return a claim URL")
+	}
+	return rotated.ClaimURL
+}
+
+func TestOperatorRejectsClaim(t *testing.T) {
+	s := newStack(t)
+	net, err := s.provider.CreateNetwork(context.Background(), "family", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	light := s.addLighthouse(t)
+
+	type claimResult struct {
+		err error
+	}
+	ch := make(chan claimResult, 1)
+	go func() {
+		_, err := s.provider.ClaimLighthouse(context.Background(), "family", s.claimURLs[0])
+		ch <- claimResult{err}
+	}()
+	var claimID string
+	waitFor(t, "pending claim", func() bool {
+		st := light.Status()
+		if len(st.PendingClaims) > 0 {
+			claimID = st.PendingClaims[0].ID
+			return true
+		}
+		return false
+	})
+	resp, err := http.Post("http://"+light.Config().AdminAddr+"/claims/reject?id="+claimID, "application/json", strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("reject returned %d", resp.StatusCode)
+	}
+	select {
+	case r := <-ch:
+		if r.err == nil {
+			t.Fatal("claim succeeded after operator rejection")
+		}
+		if !strings.Contains(r.err.Error(), "claim rejected by lighthouse operator") {
+			t.Fatalf("unexpected claim error: %v", r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("claim did not return after rejection")
+	}
+	if st := light.Status(); st.Provider != nil {
+		t.Fatalf("rejected lighthouse is bound: %+v", st.Provider)
+	}
+	// No lighthouse record may exist on the provider side.
+	lhs, err := s.provider.Store().ListLighthouses(context.Background(), net.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lhs) != 0 {
+		t.Fatalf("rejected claim left a lighthouse record: %+v", lhs)
+	}
+	// Rejection invalidates the claim code, so the same URL cannot retry.
+	if _, err := s.provider.ClaimLighthouse(context.Background(), "family", s.claimURLs[0]); err == nil {
+		t.Fatal("claim with the invalidated code succeeded")
+	} else if !strings.Contains(err.Error(), "no claim code is active") {
+		t.Fatalf("unexpected re-claim error: %v", err)
+	}
+	// A fresh claim code re-enables claiming end to end.
+	rotated := rotateClaimCode(t, light)
+	s.claim(t, "family", light, rotated)
+	waitFor(t, "tunnel online", func() bool { return light.Status().TunnelOnline })
+}
+
+func TestProviderRemoveLighthouseRevokesEndpoint(t *testing.T) {
+	s := newStack(t)
+	if _, err := s.provider.CreateNetwork(context.Background(), "family", nil); err != nil {
+		t.Fatal(err)
+	}
+	light := s.addLighthouse(t)
+	rec := s.claim(t, "family", light, s.claimURLs[0])
+	waitFor(t, "tunnel online", func() bool { return light.Status().TunnelOnline })
+
+	inv := s.invite(t, "family")
+	if _, err := s.agent.Join(context.Background(), mustLink(t, inv), joinOptions(inv)); err != nil {
+		t.Fatal(err)
+	}
+	transfer := light.Status().Provider.TransferAddress
+
+	// Removing the lighthouse revokes it over the live tunnel.
+	if err := s.provider.RemoveLighthouse(context.Background(), rec.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "lighthouse unbound", func() bool { return light.Status().Provider == nil })
+	waitFor(t, "transfer port closed", func() bool {
+		c, err := net.DialTimeout("tcp", transfer, 200*time.Millisecond)
+		if err == nil {
+			c.Close()
+			return false
+		}
+		return true
+	})
+	// The provider forgot the lighthouse and stops issuing invites.
+	lhs, err := s.provider.Store().ListLighthouses(context.Background(), rec.NetworkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lhs) != 0 {
+		t.Fatalf("removed lighthouse still has a record: %+v", lhs)
+	}
+	if _, err := s.provider.CreateInvite(context.Background(), "family", time.Hour, "laptop-x", nil, nil); err == nil {
+		t.Fatal("invite creation succeeded without a lighthouse")
+	} else if !strings.Contains(err.Error(), "no registered lighthouse") {
+		t.Fatalf("unexpected invite error: %v", err)
+	}
+	// The agent loses its only endpoint and reports the membership unreachable.
+	res := s.agent.Sync(context.Background(), "")
+	if len(res) != 1 || !res[0].Unreachable || res[0].Applied {
+		t.Fatalf("sync after endpoint loss: %+v", res)
+	}
+
+	// Re-claim with a fresh code, then remove without any live tunnel: the
+	// provider must fall back to the one-shot remote revoke dial.
+	rotated := rotateClaimCode(t, light)
+	rec2 := s.claim(t, "family", light, rotated)
+	waitFor(t, "tunnel online again", func() bool { return light.Status().TunnelOnline })
+	transfer2 := light.Status().Provider.TransferAddress
+	s.providerCancel()
+	s.provider.StopTunnels()
+	waitFor(t, "tunnel offline", func() bool { return !light.Status().TunnelOnline })
+	if err := s.provider.RemoveLighthouse(context.Background(), rec2.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "lighthouse unbound after remote revoke", func() bool { return light.Status().Provider == nil })
+	waitFor(t, "transfer port closed after remote revoke", func() bool {
+		c, err := net.DialTimeout("tcp", transfer2, 200*time.Millisecond)
+		if err == nil {
+			c.Close()
+			return false
+		}
+		return true
+	})
+}
+
+func TestRevokedInviteStopsEnrollment(t *testing.T) {
+	s := newStack(t)
+	if _, err := s.provider.CreateNetwork(context.Background(), "family", nil); err != nil {
+		t.Fatal(err)
+	}
+	light := s.addLighthouse(t)
+	s.claim(t, "family", light, s.claimURLs[0])
+	waitFor(t, "tunnel online", func() bool { return light.Status().TunnelOnline })
+
+	res, err := s.provider.CreateInvite(context.Background(), "family", time.Hour, "laptop-x", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := ids.HashToken(res.Token)
+	waitFor(t, "invite published", func() bool {
+		c := light.State().Cache
+		if c == nil {
+			return false
+		}
+		_, ok := c.Invites[hash]
+		return ok
+	})
+	if err := s.provider.RevokeInvite(context.Background(), res.Invite.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The lighthouse must drop the published hash.
+	waitFor(t, "invite deleted from lighthouse", func() bool {
+		c := light.State().Cache
+		if c == nil {
+			return false
+		}
+		_, ok := c.Invites[hash]
+		return !ok
+	})
+	// A device joining with the revoked invite is refused.
+	ag := newAgent(t)
+	if _, err := ag.Join(context.Background(), mustLink(t, &res.Payload), joinOptions(&res.Payload)); err == nil {
+		t.Fatal("enrollment succeeded with a revoked invite")
+	}
+	// No host entry was published for the refused device.
+	if c := light.State().Cache; c != nil && len(c.Entries) != 0 {
+		t.Fatalf("refused enrollment published host state: %+v", c.Entries)
+	}
+	// The invite is revoked on the provider, and was not consumed.
+	invs, err := s.provider.ListInvites(context.Background(), "family")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, i := range invs {
+		if i.TokenHash != hash {
+			continue
+		}
+		found = true
+		if i.UsedAt != nil {
+			t.Fatal("failed join consumed the revoked invite")
+		}
+		if i.RevokedAt == nil {
+			t.Fatal("invite is not marked revoked")
+		}
+	}
+	if !found {
+		t.Fatal("revoked invite disappeared from the provider listing")
+	}
+}
+
 func TestMain(m *testing.M) {
-	os.Exit(m.Run())
+	// The stacks run real provider and lighthouse servers; goleak proves
+	// every one of them (and their tickers, tunnels and handlers) exits
+	// before the test binary does.
+	goleak.VerifyTestMain(m)
 }

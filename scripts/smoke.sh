@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/friendsnet-smoke.XXXXXX")
 export ROOT
-trap 'kill ${PF:-} ${LF:-} 2>/dev/null || true; rm -rf "$ROOT"' EXIT
+trap 'kill ${PF:-} ${LF:-} ${CF:-} 2>/dev/null || true; rm -rf "$ROOT"' EXIT
 
 BIN="$ROOT/bin"
 mkdir -p "$BIN"
@@ -63,12 +63,25 @@ done
 [ -n "$CLAIM_ID" ] || { echo "no pending claim"; cat "$ROOT/fnl.log"; exit 1; }
 "$BIN/fnl" claim accept --dir "$FNL" "$CLAIM_ID" >/dev/null
 wait "$CF"
-sleep 3
+# The claim CLI's tunnel is short-lived and dies with the process. Let it
+# drain, then wait for the long-running `fnd serve` to reconnect its tunnel
+# before inviting devices: enrollment relays through that tunnel, and the
+# lighthouse answers "provider is not connected" until it is up. If serve
+# reconnected while the claim tunnel was still alive, the drain stage simply
+# times out and the online stage still sees the tunnel up.
+for _ in $(seq 1 20); do
+  if "$BIN/fnl" status --dir "$FNL" --json 2>/dev/null | grep -q '"tunnel_online": false'; then break; fi
+  sleep 0.1
+done
+for _ in $(seq 1 100); do
+  if "$BIN/fnl" status --dir "$FNL" --json 2>/dev/null | grep -q '"tunnel_online": true'; then break; fi
+  sleep 0.1
+done
 "$BIN/fnl" status --dir "$FNL" --json > "$ROOT/lh-status.json"
 grep -q '"provisioned": true' "$ROOT/lh-status.json" || { echo "lighthouse not provisioned"; cat "$ROOT/lh-status.json"; exit 1; }
+grep -q '"tunnel_online": true' "$ROOT/lh-status.json" || { echo "provider tunnel is offline"; cat "$ROOT/lh-status.json"; exit 1; }
 
 INVITE_LINK=$("$BIN/fnd" invite create --dir "$FND" --network family --name laptop --groups friends | head -n1)
-sleep 1
 read -r INV_CP INV_CA < <(python3 - "$INVITE_LINK" <<'PY'
 import base64, json, sys
 frag = sys.argv[1].split('#', 1)[1]
