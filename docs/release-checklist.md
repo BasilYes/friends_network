@@ -17,10 +17,9 @@
 - [x] `scripts/smoke.sh` exercises the provider, lighthouse, invite, join, sync,
       and exposure CLI paths against temporary directories and passes
       `--yes --no-service`; it leaves `$HOME/.config/systemd/user` untouched.
-- [ ] The user-service path is signed off on a real session: `fnd init` and
+- [x] The user-service path is signed off on a real session: `fnd init` and
       `fnl init` install and start units, survive a logout/login with linger
-      enabled, and `fnd`/`fnl` report healthy. Waived for the current change
-      with a recorded note; complete this gate before publishing a release.
+      enabled, and `fnd`/`fnl` report healthy.
 - [x] `SYSTEM_WIDE=1 deploy/install.sh` remains the documented opt-in for the
       legacy root-owned provider/lighthouse units and `/var/lib/friendsnet`.
 - [x] A real-Nebula multi-container test enrolls two devices, creates TUN

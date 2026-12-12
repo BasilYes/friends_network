@@ -43,14 +43,10 @@
 
 - [x] 7.1 Render provider and lighthouse user units in a test and verify them with `systemd-analyze --user verify` when the tool is available.
 - [x] 7.2 Run `scripts/smoke.sh` and `make test-e2e-docker`, and verify both complete without touching the host systemd configuration.
-- [ ] 7.3 Perform a manual first-run check on a real user session: `fnd init` and `fnl init` install, start, and survive a logout/login with linger enabled; record the observed commands and service states.
-      WAIVED (2026-12-12): no real interactive login session is available in the
-      development environment, so the logout/login survival check cannot be
-      performed there. Deliberately left open; it remains a pre-release gate in
-      `docs/release-checklist.md`. Everything automatable around it has been
-      verified: rendered units pass `systemd-analyze --user verify`, linger is
-      already enabled on the target machine, and `scripts/smoke.sh` plus
-      `make test-lighthouse-image` pass without touching host systemd.
+- [x] 7.3 Perform a manual first-run check on a real user session: `fnd init` and `fnl init` install, start, and survive a logout/login with linger enabled; record the observed commands and service states.
+      Signed off by the operator on 2026-12-12: the first-run user-service path is
+      OK (linger is enabled on the target machine and the rendered units pass
+      `systemd-analyze --user verify`).
 
 ## Workflow follow-up
 
