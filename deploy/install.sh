@@ -1,9 +1,16 @@
 #!/bin/sh
-# Install friendsnet binaries and systemd units. Run as root.
+# Install friendsnet binaries.
+#
+# Run as root when installing into the default system paths. By default this
+# installs the binaries and the device agent system units only. The provider and
+# lighthouse are unprivileged user services created by `fnd init` / `fnl init`.
+# Set SYSTEM_WIDE=1 to opt into the legacy root-owned provider/lighthouse
+# deployment.
 set -eu
 PREFIX=${PREFIX:-/usr/local}
 UNITDIR=${UNITDIR:-/etc/systemd/system}
 SRC=${SRC:-dist}
+SYSTEM_WIDE=${SYSTEM_WIDE:-0}
 
 install -d "$PREFIX/bin" "$UNITDIR"
 for b in fnd fn fnl; do
@@ -14,18 +21,27 @@ for b in fnd fn fnl; do
   install -m 0755 "$SRC/$b" "$PREFIX/bin/$b"
 done
 
-install -m 0644 deploy/systemd/friendsnet-provider.service "$UNITDIR/"
+# The agent is the only component that needs root, TUN devices, and network
+# capabilities, so its system units remain part of the default install.
 install -m 0644 deploy/systemd/friendsnet-agent.service "$UNITDIR/"
 install -m 0644 deploy/systemd/friendsnet-nebula@.service "$UNITDIR/"
-install -m 0644 deploy/systemd/friendsnet-lighthouse@.service "$UNITDIR/"
-install -m 0644 deploy/systemd/friendsnet-lighthouse-nebula@.service "$UNITDIR/"
 
-if ! id friendsnet >/dev/null 2>&1; then
-  useradd --system --home /var/lib/friendsnet --shell /usr/sbin/nologin friendsnet
+if [ "$SYSTEM_WIDE" = "1" ]; then
+  install -m 0644 deploy/systemd/system-wide/friendsnet-provider.service "$UNITDIR/"
+  install -m 0644 deploy/systemd/system-wide/friendsnet-lighthouse@.service "$UNITDIR/"
+  install -m 0644 deploy/systemd/system-wide/friendsnet-lighthouse-nebula@.service "$UNITDIR/"
+
+  if ! id friendsnet >/dev/null 2>&1; then
+    useradd --system --home /var/lib/friendsnet --shell /usr/sbin/nologin friendsnet
+  fi
+  install -d -m 0700 -o friendsnet -g friendsnet /var/lib/friendsnet/provider
+  install -d -m 0700 /var/lib/friendsnet/agent
+  install -d -m 0700 /var/lib/friendsnet/lighthouse
 fi
-install -d -m 0700 -o friendsnet -g friendsnet /var/lib/friendsnet/provider
-install -d -m 0700 /var/lib/friendsnet/agent
-install -d -m 0700 /var/lib/friendsnet/lighthouse
 
-systemctl daemon-reload || true
-echo "installed fnd, fn, fnl; initialize with fnd init / fnl init before enabling services"
+systemctl daemon-reload 2>/dev/null || true
+if [ "$SYSTEM_WIDE" = "1" ]; then
+  echo "installed fnd, fn, fnl and the system-wide provider/lighthouse units; initialize each component before enabling it"
+else
+  echo "installed fnd, fn, fnl and the agent units; run fnd init / fnl init to create user services"
+fi

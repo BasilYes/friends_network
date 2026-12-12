@@ -10,7 +10,8 @@ The bundle is produced per architecture by `make dist-lighthouse` and contains:
 - `friendsnet-lighthouse-<version>-linux-<arch>.tar` — loadable image archive
 - `compose.yml` — the service definition below
 - `lighthouse.env.example` — environment template with the matching image tag
-- `enrollment-guide.md` — the end-to-end provider/lighthouse/device walkthrough
+- `provider.md`, `agent.md`, `lighthouse.md` — the provider, device, and native
+  lighthouse guides
 - `lighthouse-docker.md` — this guide
 - `SHA256SUMS`
 
@@ -66,8 +67,9 @@ share it with the provider administrator over a trusted channel. Initialization
 also prints the instance ID and the claim TLS pin.
 
 Once claimed, the provider publishes the network configuration and the
-lighthouse starts its Nebula child process. Follow
-[`enrollment-guide.md`](enrollment-guide.md) for the full flow.
+lighthouse starts its Nebula child process. See [provider.md](provider.md),
+[lighthouse.md](lighthouse.md), and [agent.md](agent.md) for the remaining
+provider, claim, invite, and device steps.
 
 ## Explicit initialization
 
@@ -81,11 +83,13 @@ docker compose run --rm lighthouse fnl init \
   --name "$FNL_NAME" --public-host "$FNL_PUBLIC_HOST" \
   --claim-addr "0.0.0.0:$FNL_CLAIM_PORT" --claim-port "$FNL_CLAIM_PORT" \
   --transfer-start "$FNL_TRANSFER_PORT" --transfer-end "$FNL_TRANSFER_PORT" \
-  --udp-port "$FNL_UDP_PORT"
+  --udp-port "$FNL_UDP_PORT" --yes --no-service
 docker compose up -d
 ```
 
-`fnl init` refuses a directory that already has `state.json`.
+`fnl init` refuses a directory that already has `state.json`. The
+`--yes --no-service` flags keep the explicit init deterministic inside the
+container: no prompts, no systemd user service.
 
 ## Claim URL retrieval and rotation
 

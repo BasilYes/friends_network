@@ -5,11 +5,12 @@
 ### Requirement: Nebula process ownership
 
 The lighthouse SHALL use configured `nebula_start_command`,
-`nebula_reload_command`, and `nebula_stop_command` when present. When they are
-absent and no systemd init is running, it SHALL supervise Nebula as a child
-process. It SHALL start Nebula only after configuration validation, reload it on
-configuration updates, stop it on revocation and shutdown, and restart it after
-an unexpected exit with backoff.
+`nebula_reload_command`, and `nebula_stop_command` when present. Otherwise it
+SHALL supervise Nebula as a child when no systemd init is running, unless an
+explicit `nebula_mode` or `--nebula-mode` setting selects child supervision.
+It SHALL start Nebula only after configuration validation, reload it on
+configuration updates, stop it on revocation and shutdown, and restart it
+after an unexpected exit with backoff.
 
 #### Scenario: Explicit commands take precedence
 
@@ -18,7 +19,8 @@ an unexpected exit with backoff.
 
 #### Scenario: Systemd deployment without commands
 
-- **WHEN** no Nebula process commands are configured and systemd is running
+- **WHEN** no Nebula process commands are configured, systemd is running, and
+  no explicit supervision mode is set
 - **THEN** the lighthouse does not start a child process and reports that the
   deployment unit is responsible for Nebula
 

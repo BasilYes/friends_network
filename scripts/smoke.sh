@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end CLI smoke test on a clean temporary directory tree.
-# It exercises the friend quickstart and provider/lighthouse CLI paths without
+# It exercises the provider, lighthouse, invite, join, sync, and exposure CLI paths without
 # requiring systemd, TUN, or real Nebula networking.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -32,12 +32,13 @@ cat > "$FN/config.json" <<'JSON'
 JSON
 
 "$BIN/fnd" init --dir "$FND" --name Alice --password password123 \
-  --admin-addr "127.0.0.1:$PA" > "$ROOT/fnd-init.txt"
+  --admin-addr "127.0.0.1:$PA" --yes --no-service > "$ROOT/fnd-init.txt"
 "$BIN/fnd" serve --dir "$FND" > "$ROOT/fnd.log" 2>&1 & PF=$!
 
 "$BIN/fnl" init --dir "$FNL" --name lh1 --public-host 127.0.0.1 \
   --claim-addr "127.0.0.1:$LA" --admin-addr "127.0.0.1:$PC" \
-  --claim-port "$LA" --transfer-start "$TP" --transfer-end "$TP" --udp-port "$UDP" > "$ROOT/fnl-init.txt"
+  --claim-port "$LA" --transfer-start "$TP" --transfer-end "$TP" --udp-port "$UDP" \
+  --yes --no-service > "$ROOT/fnl-init.txt"
 "$BIN/fnl" serve --dir "$FNL" > "$ROOT/fnl.log" 2>&1 & LF=$!
 
 for _ in $(seq 1 100); do

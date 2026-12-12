@@ -459,11 +459,21 @@ func (s *Service) ClaimLighthouse(ctx context.Context, networkName, link string)
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		// The error envelope carries the actionable message (for example
+		// "invalid claim code"); strict-decoding it into a ClaimResponse
+		// would only expose the JSON field mismatch.
+		var er apiv1.ErrorResponse
+		if derr := apiv1.DecodeStrict(resp.Body, &er); derr == nil && er.Message != "" {
+			return nil, fmt.Errorf("claim rejected: %s", er.Message)
+		}
+		return nil, fmt.Errorf("claim rejected: status %s", resp.Status)
+	}
 	var cr apiv1.ClaimResponse
 	if err := apiv1.DecodeStrict(resp.Body, &cr); err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK || cr.Status != apiv1.ClaimStatusApproved {
+	if cr.Status != apiv1.ClaimStatusApproved {
 		return nil, fmt.Errorf("claim %s: %s", cr.Status, cr.Message)
 	}
 	if cr.TransferEndpoint == nil {

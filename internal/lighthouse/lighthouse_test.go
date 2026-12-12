@@ -315,3 +315,36 @@ func TestInvalidConfigKeepsLastKnownGood(t *testing.T) {
 		t.Fatalf("old config replaced: %q", b)
 	}
 }
+
+func TestRenderNebulaConfigDisablesTun(t *testing.T) {
+	cfg, _ := testConfig(t)
+	out := RenderNebulaConfig(cfg, "/tmp/x", "/tmp/x/config.yml")
+	if !strings.Contains(out, "tun:\n  disabled: true\n") {
+		t.Fatalf("rendered config does not disable the TUN device:\n%s", out)
+	}
+}
+
+func TestRevocationClosesTransferListener(t *testing.T) {
+	dir, _ := initInstance(t)
+	inst, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Close()
+	port, err := inst.allocateTransferPort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inst.startTransfer(port); err != nil {
+		t.Fatal(err)
+	}
+	inst.state.Provider = &ProviderBinding{ProviderID: "p", NetworkID: "n", TransferPort: port}
+	if _, err := inst.RevokeProvider(); err != nil {
+		t.Fatal(err)
+	}
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	if c, derr := net.DialTimeout("tcp", addr, 200*time.Millisecond); derr == nil {
+		c.Close()
+		t.Fatalf("transfer port %s still accepts connections after revocation", addr)
+	}
+}

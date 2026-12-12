@@ -177,22 +177,22 @@ dc run --rm --no-deps lh-a fnl init \
   --dir /state/lighthouse --name lh-a --public-host lh-a \
   --claim-addr 0.0.0.0:9443 --admin-addr 127.0.0.1:9444 \
   --claim-port 9443 --transfer-start 20000 --transfer-end 20010 --udp-port 4242 \
-  >"$E2E_ROOT/lh-a.claim" 2>"$E2E_ROOT/lh-a.init.log" \
+  --yes --no-service >"$E2E_ROOT/lh-a.claim" 2>"$E2E_ROOT/lh-a.init.log" \
   || die "lh-a init failed: $(cat "$E2E_ROOT/lh-a.init.log")"
 dc run --rm --no-deps lh-b fnl init \
   --dir /state/lighthouse --name lh-b --public-host lh-b \
   --claim-addr 0.0.0.0:9443 --admin-addr 127.0.0.1:9444 \
   --claim-port 9443 --transfer-start 20000 --transfer-end 20010 --udp-port 4242 \
-  >"$E2E_ROOT/lh-b.claim" 2>"$E2E_ROOT/lh-b.init.log" \
+  --yes --no-service >"$E2E_ROOT/lh-b.claim" 2>"$E2E_ROOT/lh-b.init.log" \
   || die "lh-b init failed: $(cat "$E2E_ROOT/lh-b.init.log")"
 
 dc run --rm --no-deps prov-a fnd init \
   --dir /state/provider --name Alice --password password123 \
-  --admin-addr 127.0.0.1:8444 \
+  --admin-addr 127.0.0.1:8444 --yes --no-service \
   >"$E2E_ROOT/prov-a.init" 2>&1 || die "prov-a init failed: $(cat "$E2E_ROOT/prov-a.init")"
 dc run --rm --no-deps prov-b fnd init \
   --dir /state/provider --name Bob --password password123 \
-  --admin-addr 127.0.0.1:8444 \
+  --admin-addr 127.0.0.1:8444 --yes --no-service \
   >"$E2E_ROOT/prov-b.init" 2>&1 || die "prov-b init failed: $(cat "$E2E_ROOT/prov-b.init")"
 
 CLAIM_A=$(grep -m1 '^friendsnet-lighthouse://' "$E2E_ROOT/lh-a.claim") || die "lh-a did not print a claim URL"

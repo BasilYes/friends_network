@@ -78,9 +78,11 @@ dist-lighthouse: lighthouse-image
 	  cp deploy/compose/lighthouse.yml $$dir/compose.yml; \
 	  cp deploy/compose/lighthouse.env.example $$dir/lighthouse.env.example; \
 	  sed -i "s|^FNL_IMAGE=.*|FNL_IMAGE=$(IMAGE_NAME):$(VERSION)-linux-$$arch|" $$dir/lighthouse.env.example; \
-	  cp docs/enrollment-guide.md $$dir/enrollment-guide.md; \
+	  cp docs/provider.md $$dir/provider.md; \
+	  cp docs/agent.md $$dir/agent.md; \
+	  cp docs/lighthouse.md $$dir/lighthouse.md; \
 	  cp docs/lighthouse-docker.md $$dir/lighthouse-docker.md; \
-	  (cd $$dir && sha256sum $$img compose.yml lighthouse.env.example enrollment-guide.md lighthouse-docker.md > SHA256SUMS); \
+	  (cd $$dir && sha256sum $$img compose.yml lighthouse.env.example provider.md agent.md lighthouse.md lighthouse-docker.md > SHA256SUMS); \
 	  (cd $(DIST) && tar czf $$name.tar.gz $$name); \
 	done
 	@echo "lighthouse bundles in $(DIST)"

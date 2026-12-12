@@ -23,7 +23,8 @@ fnl: $dir is not initialized and FNL_AUTO_INIT=0.
 Initialize the volume explicitly, then restart the container:
   docker compose run --rm lighthouse fnl init --dir $dir --name $name \\
     --public-host <public-host> --claim-port $claim_port \\
-    --transfer-start $transfer_port --transfer-end $transfer_port --udp-port $udp_port
+    --transfer-start $transfer_port --transfer-end $transfer_port --udp-port $udp_port \\
+    --yes --no-service
 EOF
 		exit 1
 	fi
@@ -35,10 +36,12 @@ this lighthouse, then start the container again.
 EOF
 		exit 1
 	fi
+	# --yes --no-service keeps the container path deterministic even when it is
+	# attached to a TTY: no prompts, no systemd user service.
 	fnl init --dir "$dir" --name "$name" --public-host "$public_host" \
 		--claim-addr "0.0.0.0:$claim_port" --claim-port "$claim_port" \
 		--transfer-start "$transfer_port" --transfer-end "$transfer_port" \
-		--udp-port "$udp_port"
+		--udp-port "$udp_port" --yes --no-service
 fi
 
 exec fnl serve --dir "$dir"

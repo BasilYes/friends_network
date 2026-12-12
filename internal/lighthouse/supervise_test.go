@@ -91,6 +91,62 @@ func TestSystemdProbeIsReplaceable(t *testing.T) {
 	}
 }
 
+func TestSupervisionExplicitModeOverridesDetection(t *testing.T) {
+	dir, _ := initInstance(t)
+	inst, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst.cfg.NebulaStartCommand = "systemctl restart nebula"
+	inst.systemd = true
+
+	for _, tt := range []struct {
+		mode string
+		want supervisionMode
+	}{
+		{mode: NebulaModeAuto, want: supervisionCommands},
+		{mode: NebulaModeChild, want: supervisionChild},
+		{mode: NebulaModeSystemd, want: supervisionSystemd},
+	} {
+		t.Run(tt.mode, func(t *testing.T) {
+			if err := inst.SetNebulaMode(tt.mode); err != nil {
+				t.Fatal(err)
+			}
+			if got := inst.supervisionMode(); got != tt.want {
+				t.Fatalf("mode %q resolved to %v, want %v", tt.mode, got, tt.want)
+			}
+		})
+	}
+	if err := inst.SetNebulaMode("bogus"); err == nil {
+		t.Fatal("invalid mode accepted")
+	}
+}
+
+func TestNebulaModeConfigRoundTrip(t *testing.T) {
+	for _, mode := range []string{NebulaModeAuto, NebulaModeChild, NebulaModeSystemd} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := DefaultConfig("lh1", "127.0.0.1")
+			cfg.NebulaMode = mode
+			if err := cfg.Save(filepath.Join(dir, "config.json")); err != nil {
+				t.Fatal(err)
+			}
+			got, err := LoadConfig(filepath.Join(dir, "config.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.NebulaMode != mode {
+				t.Fatalf("NebulaMode = %q, want %q", got.NebulaMode, mode)
+			}
+		})
+	}
+	bad := DefaultConfig("lh1", "127.0.0.1")
+	bad.NebulaMode = "never"
+	if err := bad.Validate(); err == nil {
+		t.Fatal("invalid mode passed validation")
+	}
+}
+
 func TestChildSupervisorStartsReloadsAndStops(t *testing.T) {
 	dir := t.TempDir()
 	bin, events := writeFakeNebula(t, dir, true)

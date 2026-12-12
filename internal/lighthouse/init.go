@@ -28,6 +28,7 @@ type InitOptions struct {
 	TransferPortStart int
 	TransferPortEnd   int
 	UDPPort           int
+	NebulaMode        string
 	Now               time.Time
 }
 
@@ -71,6 +72,9 @@ func Init(opts InitOptions) (*InitResult, error) {
 	}
 	if opts.UDPPort != 0 {
 		cfg.UDPPort = opts.UDPPort
+	}
+	if opts.NebulaMode != "" {
+		cfg.NebulaMode = opts.NebulaMode
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err

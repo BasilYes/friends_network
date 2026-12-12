@@ -163,11 +163,11 @@ dc run --rm --no-deps --user "$E2E_UID:$E2E_GID" lh fnl init \
   --dir /state/lighthouse --name lh --public-host lh \
   --claim-addr 0.0.0.0:9443 --admin-addr 127.0.0.1:9444 \
   --claim-port 9443 --transfer-start 20000 --transfer-end 20000 --udp-port 4242 \
-  >"$E2E_ROOT/lh.claim" 2>"$E2E_ROOT/lh.init.log" \
+  --yes --no-service >"$E2E_ROOT/lh.claim" 2>"$E2E_ROOT/lh.init.log" \
   || die "lighthouse init failed: $(cat "$E2E_ROOT/lh.init.log")"
 dc run --rm --no-deps --user "$E2E_UID:$E2E_GID" prov fnd init \
   --dir /state/provider --name Alice --password password123 \
-  --admin-addr 127.0.0.1:8444 \
+  --admin-addr 127.0.0.1:8444 --yes --no-service \
   >"$E2E_ROOT/prov.init" 2>&1 || die "provider init failed: $(cat "$E2E_ROOT/prov.init")"
 
 # Teach the lighthouse to run the real Nebula process on provision/reload.

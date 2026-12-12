@@ -5,7 +5,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -571,6 +573,54 @@ func TestWrongPinRejectedBeforeEnrollment(t *testing.T) {
 	if len(invs) != 1 || invs[0].UsedAt != nil {
 		t.Fatal("token was consumed by a failed pin check")
 	}
+}
+
+func TestClaimCodeRotationInvalidatesPreviousCode(t *testing.T) {
+	s := newStack(t)
+	if _, err := s.provider.CreateNetwork(context.Background(), "family", nil); err != nil {
+		t.Fatal(err)
+	}
+	light := s.addLighthouse(t)
+	oldURL := s.claimURLs[0]
+
+	// Rotate the claim code through the admin endpoint.
+	resp, err := http.Post("http://"+light.Config().AdminAddr+"/claim-code", "application/json", strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("claim-code rotation returned %d: %s", resp.StatusCode, body)
+	}
+	var rotated struct {
+		ClaimURL string `json:"claim_url"`
+	}
+	if err := json.Unmarshal(body, &rotated); err != nil {
+		t.Fatal(err)
+	}
+	if rotated.ClaimURL == "" || rotated.ClaimURL == oldURL {
+		t.Fatalf("rotation did not issue a fresh claim URL: %q", rotated.ClaimURL)
+	}
+
+	// A provider presenting the previous code is rejected.
+	_, err = s.provider.ClaimLighthouse(context.Background(), "family", oldURL)
+	if err == nil {
+		t.Fatal("claim with the rotated-out code succeeded")
+	}
+	if !strings.Contains(err.Error(), "invalid claim code") {
+		t.Fatalf("old code was not rejected as invalid: %v", err)
+	}
+	if st := light.Status(); len(st.PendingClaims) != 0 {
+		t.Fatalf("rejected code left a pending claim: %+v", st.PendingClaims)
+	}
+
+	// The fresh code enrolls the lighthouse end to end.
+	s.claim(t, "family", light, rotated.ClaimURL)
+	waitFor(t, "tunnel online", func() bool { return light.Status().TunnelOnline })
 }
 
 func TestMain(m *testing.M) {

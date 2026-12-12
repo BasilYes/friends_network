@@ -45,6 +45,12 @@ func Layout(dir string) Paths {
 	}
 }
 
+// Exists reports whether dir already contains an initialized provider.
+func Exists(dir string) bool {
+	_, err := os.Stat(Layout(dir).DBPath)
+	return err == nil
+}
+
 // DefaultConfig returns the default loopback-only provider configuration.
 func DefaultConfig(name string) Config {
 	return Config{

@@ -15,15 +15,20 @@ import (
 
 // Config is the lighthouse instance configuration.
 type Config struct {
-	Name                string `json:"name"`
-	PublicHost          string `json:"public_host"`
-	ClaimAddr           string `json:"claim_addr"`
-	AdminAddr           string `json:"admin_addr"`
-	ClaimPort           int    `json:"claim_port"`
-	TransferPortStart   int    `json:"transfer_port_start"`
-	TransferPortEnd     int    `json:"transfer_port_end"`
-	UDPPort             int    `json:"udp_port"`
-	NebulaBin           string `json:"nebula_bin,omitempty"`
+	Name              string `json:"name"`
+	PublicHost        string `json:"public_host"`
+	ClaimAddr         string `json:"claim_addr"`
+	AdminAddr         string `json:"admin_addr"`
+	ClaimPort         int    `json:"claim_port"`
+	TransferPortStart int    `json:"transfer_port_start"`
+	TransferPortEnd   int    `json:"transfer_port_end"`
+	UDPPort           int    `json:"udp_port"`
+	NebulaBin         string `json:"nebula_bin,omitempty"`
+	// NebulaMode selects who owns the Nebula process: auto (default),
+	// child (the lighthouse supervises it), or systemd (a deployment unit
+	// owns it). It takes precedence over nebula_*_command and systemd
+	// detection.
+	NebulaMode          string `json:"nebula_mode,omitempty"`
 	NebulaStartCommand  string `json:"nebula_start_command,omitempty"`
 	NebulaReloadCommand string `json:"nebula_reload_command,omitempty"`
 	NebulaStopCommand   string `json:"nebula_stop_command,omitempty"`
@@ -60,8 +65,24 @@ func DefaultConfig(name, publicHost string) Config {
 		Name: name, PublicHost: publicHost,
 		ClaimAddr: "0.0.0.0:9443", AdminAddr: "127.0.0.1:9444",
 		ClaimPort: 9443, TransferPortStart: 20000, TransferPortEnd: 20100,
-		UDPPort: 4242,
+		UDPPort: 4242, NebulaMode: NebulaModeAuto,
 	}
+}
+
+// Supported Nebula supervision modes.
+const (
+	NebulaModeAuto    = "auto"
+	NebulaModeChild   = "child"
+	NebulaModeSystemd = "systemd"
+)
+
+// ValidNebulaMode reports whether mode is a supported supervision mode.
+func ValidNebulaMode(mode string) bool {
+	switch mode {
+	case "", NebulaModeAuto, NebulaModeChild, NebulaModeSystemd:
+		return true
+	}
+	return false
 }
 
 // LoadConfig loads a lighthouse config.
@@ -98,6 +119,9 @@ func (c *Config) ApplyDefaults() {
 	if c.UDPPort == 0 {
 		c.UDPPort = 4242
 	}
+	if c.NebulaMode == "" {
+		c.NebulaMode = NebulaModeAuto
+	}
 	if c.ClaimRateLimit == 0 {
 		c.ClaimRateLimit = 10
 	}
@@ -128,6 +152,9 @@ func (c *Config) Validate() error {
 	}
 	if c.ClaimPort < 1 || c.ClaimPort > 65535 {
 		return fmt.Errorf("invalid claim port %d", c.ClaimPort)
+	}
+	if !ValidNebulaMode(c.NebulaMode) {
+		return fmt.Errorf("invalid nebula mode %q (want auto, child, or systemd)", c.NebulaMode)
 	}
 	if c.ClaimRateLimit < 0 || c.ClaimRateWindowSeconds < 0 || c.MaxPendingClaims < 0 || c.MaxTransferConnections < 0 {
 		return errors.New("claim and transfer limits must not be negative")

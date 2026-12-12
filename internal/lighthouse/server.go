@@ -37,6 +37,7 @@ type Instance struct {
 	closed   bool
 
 	systemd       bool
+	nebulaMode    string
 	child         *childSupervisor
 	logf          func(string, ...any)
 	warnedSystemd bool
@@ -105,10 +106,27 @@ func Open(dir string) (*Instance, error) {
 		state.Cache = &Cache{}
 	}
 	state.Cache.ensure()
+	mode := cfg.NebulaMode
+	if mode == "" {
+		mode = NebulaModeAuto
+	}
 	return &Instance{cfg: cfg, paths: paths, state: state,
 		pending: map[string]*pendingClaim{}, tunnels: map[string]*activeTunnel{}, listeners: map[int]net.Listener{},
 		limiter: newRateLimiter(), replays: newReplayCache(),
-		systemd: systemdAvailable(), logf: logToStderr}, nil
+		systemd: systemdAvailable(), nebulaMode: mode, logf: logToStderr}, nil
+}
+
+// SetNebulaMode overrides the configured supervision mode, normally from the
+// --nebula-mode flag.
+func (i *Instance) SetNebulaMode(mode string) error {
+	if !ValidNebulaMode(mode) {
+		return fmt.Errorf("invalid nebula mode %q (want auto, child, or systemd)", mode)
+	}
+	if mode == "" {
+		mode = NebulaModeAuto
+	}
+	i.nebulaMode = mode
+	return nil
 }
 
 // Config returns the instance config.

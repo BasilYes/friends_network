@@ -1,11 +1,11 @@
-# Spec Delta
+# lighthouse-container Specification
 
 ## Purpose
 
 Defines how a public lighthouse is packaged, initialized, exposed, and operated as
 a self-contained container image and release bundle.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Offline-loadable lighthouse image
 
@@ -167,15 +167,16 @@ operate with its TUN disabled.
 
 ### Requirement: Release bundle
 
-The release SHALL provide a per-architecture bundle containing the image archive,
-compose file, environment example, enrollment guide, and checksums. The binary
-`make dist` target SHALL remain usable on a host without Docker.
+The release SHALL provide a per-architecture bundle containing the image
+archive, compose file, environment example, the operator guides covering
+enrollment, and checksums. The binary `make dist` target SHALL remain usable on
+a host without Docker.
 
 #### Scenario: Bundle is self-contained
 
 - **WHEN** an operator extracts a release bundle on a fresh host
-- **THEN** the image, compose file, environment template, and guide are present
-  and the checksums verify
+- **THEN** the image, compose file, environment template, and operator guides
+  are present and the checksums verify
 
 #### Scenario: Binary release does not require Docker
 

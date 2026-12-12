@@ -6,44 +6,100 @@ It has no device-facing listener: only the loopback administration interface is
 bound locally, and hosts reach it only through a lighthouse relay. The provider
 is a publish-only peer that connects outbound to lighthouses on demand.
 
-## Initialize
+The provider runs as an ordinary user. Its default state lives in
+`$XDG_DATA_HOME/friendsnet/provider`, normally
+`~/.local/share/friendsnet/provider`.
+
+## Install and initialize
+
+Install the binary:
 
 ```bash
-sudo install -d -m 0700 -o friendsnet -g friendsnet /var/lib/friendsnet/provider
-sudo -u friendsnet fnd init --dir /var/lib/friendsnet/provider --name "Alice"
+install -m 0755 fnd ~/.local/bin/fnd
 ```
 
-Save the printed provider ID, control-plane fingerprint, admin password, and
-TOTP secret. The master key is written to
-`/var/lib/friendsnet/provider/master.key` with mode `0600`; it is not stored in
-the database. You can instead supply it at startup with
+On a terminal, `fnd init` walks through the setup and installs a systemd user
+service:
+
+```bash
+fnd init
+```
+
+It prompts for the provider name, data directory, loopback admin address, and
+whether to generate an admin password. It then writes
+`~/.config/systemd/user/friendsnet-provider.service`, reloads the user manager,
+enables and starts the service, and tries to enable linger so the provider starts
+at boot without an interactive login.
+
+Save the printed provider ID, control-plane fingerprint, admin password, and TOTP
+secret. The master key is written to `master.key` with mode `0600`; it is not
+stored in the database. You can instead supply it at startup with
 `FRIENDSNET_MASTER_KEY=<base64 32-byte key>`.
 
-The default listener is:
+Non-interactive and scripted setup uses flags and never prompts:
 
-- admin `http://127.0.0.1:8444` (loopback only)
+```bash
+fnd init --yes --name "Alice" --password "$ADMIN_PASSWORD" --no-service
+```
 
-There is no device API listener and no inbound host port.
+| Flag | Meaning |
+| --- | --- |
+| `--dir DIR` | State directory; defaults to `$FND_DIR` or the XDG path. |
+| `--name NAME` | Provider display name. |
+| `--password PASSWORD` | Admin password; generated when omitted. |
+| `--admin-addr ADDR` | Loopback admin listener, default `127.0.0.1:8444`. |
+| `--yes` | Never prompt, even on a terminal. |
+| `--service` | Install and start the user service without asking. |
+| `--no-service` | Do not write a unit or run any systemd command. |
+
+Running `fnd init` again against an existing provider keeps its identity: once
+the directory resolves, it skips the admin-address and password prompts and
+only offers to refresh or install the user service. It cannot reprint the
+admin password or TOTP secret because they are not stored in plaintext.
+
+Installing the service refuses to overwrite a `friendsnet-provider.service`
+user unit that already points at a different data directory; remove that unit
+or initialize its directory instead.
+
+If the user manager cannot be reached, `fnd init` keeps the generated unit file,
+prints the `systemctl --user` and `loginctl` commands to run, and still reports a
+successful initialization.
+
+The default listener is `http://127.0.0.1:8444` (loopback only). There is no
+device API listener and no inbound host port.
 
 ## Run
 
+The generated user unit runs:
+
 ```bash
-fnd serve --dir /var/lib/friendsnet/provider
+fnd serve --dir ~/.local/share/friendsnet/provider
 ```
 
-On startup the provider reconnects every registered lighthouse outbound,
-publishes a full per-host snapshot, and keeps a tunnel while an invitation is
-pending. It publishes revisioned deltas as hosts, invites, renewals, and
-network-wide state change, and receives lighthouse observations and
-invitation-relay streams over the same tunnel. The provider may remain connected
-when idle; the contract only requires it to be connected while an invite is
-pending. Use SSH or a private VPN for remote administration; the
-admin UI is never exposed through a transfer endpoint.
+Without a user service, run that command in the foreground. On startup the
+provider reconnects every registered lighthouse outbound, publishes a full
+per-host snapshot, and keeps a tunnel while an invitation is pending. It
+publishes revisioned deltas as hosts, invites, renewals, and network-wide state
+change, and receives lighthouse observations and invitation-relay streams over
+the same tunnel. The provider may remain connected when idle; the contract only
+requires it to be connected while an invite is pending. Use SSH or a private VPN
+for remote administration; the admin UI is never exposed through a transfer
+endpoint.
+
+After initialization, the printed next steps are:
+
+```bash
+fnd network create --name family
+fnd invite create --network family
+# on the device:
+fn join <invite-url> --expected-cp <control-plane-fingerprint> --expected-ca <ca-fingerprint>
+sudo systemctl enable --now friendsnet-agent
+```
 
 ## Networks and CAs
 
 ```bash
-fnd network create --dir /var/lib/friendsnet/provider --name family --groups admin,friends,family
+fnd network create --name family --groups admin,friends,family
 fnd network ls
 fnd network show --name family
 fnd ca ls --network family
@@ -112,17 +168,16 @@ fnd lighthouse endpoint --network family
 fnd lighthouse revoke --id lh_...
 ```
 
-This change is breaking: an existing provider directory from the old device-API
-model must re-claim its lighthouses and reissue invites so that registration IDs
-match the lighthouse instance IDs used in host preambles. Agents must rejoin
-because cached state is verified with the provider signing key stored in the
-invite.
-
 The claim command connects outbound, verifies the lighthouse's TLS pin, submits
 the one-time code, waits for operator confirmation, signs the lighthouse's
 Nebula certificate, and provisions it over the tunnel. A provider can register
 multiple lighthouses; all advertised endpoints appear in state for sync
 failover, while each invite carries exactly one designated endpoint.
+
+An existing provider directory from the old device-API model must re-claim its
+lighthouses and reissue invites so that registration IDs match the lighthouse
+instance IDs used in host preambles. Agents must rejoin because cached state is
+verified with the provider signing key stored in the invite.
 
 ## Audit and versioning
 
@@ -137,13 +192,32 @@ material is never written to audit or invitations.
 The API version is carried in invites and state. Incompatible agents receive
 `incompatible_version` with the supported version from the lighthouse or relay.
 
-## Backup and restore
+## Backup and upgrade
 
 ```bash
-fnd backup --dir /var/lib/friendsnet/provider --out provider-$(date +%F).tar.gz
-fnd restore --dir /var/lib/friendsnet/provider-restored --in provider-2026-12-08.tar.gz
+fnd backup --out ~/provider-$(date +%F).tar.gz
+fnd restore --dir ~/.local/share/friendsnet/provider-restored --in ~/provider-2026-12-08.tar.gz
 ```
 
 The archive contains the SQLite database (checkpointed), the master key, and the
-config. Treat it as a secret. Restoring on a clean host preserves networks, CAs,
-host inventory, and lighthouse registrations.
+config. Treat it as a secret; a database-only copy cannot decrypt CA keys.
+Restoring on a clean host preserves networks, CAs, host inventory, and lighthouse
+registrations.
+
+To upgrade, stop the user service with `systemctl --user stop friendsnet-provider`,
+replace the binary, and start it again (`systemctl --user start
+friendsnet-provider`). Migrations run automatically in `fnd serve`. Roll back by
+restoring the previous binary and, if necessary, a backup.
+
+## System-wide deployment
+
+The default install is user-owned. Operators who want the legacy root-owned
+shape can opt in during installation:
+
+```bash
+SYSTEM_WIDE=1 sudo deploy/install.sh
+```
+
+That path installs `deploy/systemd/system-wide/friendsnet-provider.service`,
+creates the `friendsnet` system user and `/var/lib/friendsnet` directories, and
+requires `fnd init --dir /var/lib/friendsnet/provider` as before.

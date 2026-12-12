@@ -100,6 +100,12 @@ step "checking non-root runtime and volume ownership"
 [ "$(docker exec "$CT" stat -c '%u:%g' /var/lib/friendsnet/lighthouse)" = 10001:10001 ] ||
 	fail "state directory is not owned by 10001:10001"
 
+step "checking version reporting"
+[ "$(docker exec "$CT" fnl version)" = "fnl smoke" ] ||
+	fail "fnl version does not report the build version: $(docker exec "$CT" fnl version)"
+docker exec "$CT" nebula -version 2>&1 | grep -q '1\.12\.0' ||
+	fail "bundled Nebula is not the pinned 1.12.0: $(docker exec "$CT" nebula -version 2>&1)"
+
 step "checking hardening"
 docker inspect -f '{{json .HostConfig.CapDrop}}' "$CT" | grep -q 'ALL' || fail "capabilities were not dropped"
 [ "$(docker inspect -f '{{len .HostConfig.CapAdd}}' "$CT")" = 0 ] || fail "container adds capabilities"

@@ -35,7 +35,20 @@ make dist           # linux/{amd64,arm64} tarballs + SHA256SUMS under dist/
 - Provider-supplied exposure hints are advisory only. `expose.yaml` is the sole source of truth for device exposure; edits go through `fn expose` or the agent's validation/render path.
 - `fn join --yes` must require both `--expected-cp` and `--expected-ca`; interactive join displays trust anchors before enrolling.
 - Provider directory contains `config.json`, `provider.db` (SQLite WAL), and `master.key`. CA/control-plane private keys are encrypted with the master key; a database-only backup is unusable. Use `fnd backup`/`fnd restore` for round trips.
-- Defaults: `FND_DIR=./data/fnd`, `FN_DIR=./data/fn`, `FNL_DIR=./data/fnl`; `FRIENDSNET_MASTER_KEY` can override the provider master key file.
+- Defaults: provider state is `$XDG_DATA_HOME/friendsnet/provider` (normally
+  `~/.local/share/friendsnet/provider`); lighthouse state is
+  `$XDG_DATA_HOME/friendsnet/lighthouse`; the agent stays at
+  `FN_DIR=./data/fn` / `/var/lib/friendsnet/agent`. `FND_DIR`, `FNL_DIR`, and
+  `--dir` override. `FRIENDSNET_MASTER_KEY` can override the provider master key
+  file.
+- Provider and lighthouse run as unprivileged systemd **user** services written
+  by `fnd init` / `fnl init`. The default `deploy/install.sh` installs binaries
+  and the privileged agent system units only; `SYSTEM_WIDE=1` opts into the
+  legacy `friendsnet` system user, `/var/lib/friendsnet`, and root
+  provider/lighthouse units under `deploy/systemd/system-wide/`.
+- The device agent is the only component that needs root: it owns TUN devices
+  and network capabilities as `friendsnet-agent.service`. Provider/lighthouse
+  init may print agent commands but must never install, enable, or run them.
 - Provider has no device listener: only the loopback admin listener is bound. Hosts use a lighthouse transfer endpoint; the provider connects outbound to lighthouses and publishes provider-signed, host-encrypted state.
 - Lighthouse must keep its admin listener loopback-only; public listeners are the claim/tunnel port, transfer TCP range, and Nebula UDP port. The transfer port serves host state and relays opaque invitation acceptance; it does not forward provider TLS.
 

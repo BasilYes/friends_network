@@ -14,9 +14,15 @@
       conflict, connection close when provider offline, claim rate limit,
       pending-claim limit, transfer connection limit).
 - [x] Documentation examples parse (`go test ./docs`).
-- [x] Friend quickstart command paths are exercised against temporary
-      directories by `scripts/smoke.sh`; manual fresh-hardware acceptance
-      remains a deployment sign-off step.
+- [x] `scripts/smoke.sh` exercises the provider, lighthouse, invite, join, sync,
+      and exposure CLI paths against temporary directories and passes
+      `--yes --no-service`; it leaves `$HOME/.config/systemd/user` untouched.
+- [ ] The user-service path is signed off on a real session: `fnd init` and
+      `fnl init` install and start units, survive a logout/login with linger
+      enabled, and `fnd`/`fnl` report healthy. Waived for the current change
+      with a recorded note; complete this gate before publishing a release.
+- [x] `SYSTEM_WIDE=1 deploy/install.sh` remains the documented opt-in for the
+      legacy root-owned provider/lighthouse units and `/var/lib/friendsnet`.
 - [x] A real-Nebula multi-container test enrolls two devices, creates TUN
       interfaces, and pings them over IPv4 and IPv6, including across a
       provider outage (`make test-e2e-nebula`).
@@ -40,6 +46,8 @@
 ## Known limitations
 
 - Linux only; macOS, Windows, and mobile agents are out of scope for v1.
+- The provider and lighthouse default to unprivileged XDG user services; root
+  deployments must opt in with `SYSTEM_WIDE=1 deploy/install.sh`.
 - No global directory, account system, or provider-to-provider API.
 - No subnet routers, exit nodes, or automated data-plane relays.
 - Automatic CA rotation is not performed; rotation is a staged manual action.

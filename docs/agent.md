@@ -4,6 +4,22 @@
 state from a lighthouse cache into per-membership Nebula instances, renders
 device-owned exposure, and keeps health local. It targets Linux with systemd.
 
+The device agent is the only privileged friendsnet component: it creates TUN
+devices and signals Nebula units, so it runs as a root-owned system service.
+The provider and lighthouse run as unprivileged user services.
+
+## Install
+
+```bash
+sudo install -m 0755 fn /usr/local/bin/fn
+sudo install -m 0644 friendsnet-nebula@.service friendsnet-agent.service /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+
+The agent owns the local keys and holds no provider credentials. Install it
+only on the device being enrolled; the provider and lighthouse never receive its
+private keys.
+
 ## Layout
 
 With `FN_DIR=/var/lib/friendsnet/agent`:
@@ -23,15 +39,17 @@ private keys never leave the device or appear in API requests.
 ## Join
 
 ```bash
-fn join 'friendsnet://join#...'                 # interactive, shows trust anchors
-fn join "$URL" --yes --expected-cp sha256:... --expected-ca 9f2c...
-fn join "$URL" --expected-cp sha256:... --expected-ca 9f2c...
+sudo fn join 'friendsnet://join#...'                 # interactive, shows trust anchors
+sudo fn join "$URL" --yes --expected-cp sha256:... --expected-ca 9f2c...
+sudo fn join "$URL" --expected-cp sha256:... --expected-ca 9f2c...
 ```
 
 Interactive enrollment displays provider, network, CA fingerprint, control-plane
 fingerprint, transfer endpoints, proposed name, and groups before confirmation.
-Non-interactive enrollment requires expected fingerprints to prevent joining an
-unexpected provider.
+Non-interactive enrollment requires both expected fingerprints to prevent joining
+an unexpected provider. Obtain the control-plane fingerprint with
+`fnd identity show` (or the provider-init output) and the CA fingerprint with
+`fnd network show --name family` or `fnd ca ls --network family`.
 
 Enrollment uses only the single lighthouse named in the invite; it does not
 fail over to another endpoint. The agent signs an `enroll` preamble, encrypts
@@ -73,6 +91,34 @@ network, host name, TUN device, unit, addresses, groups, certificate expiry,
 revision, instance state, the transfer endpoint in use, and effective exposure.
 State polling records which endpoint succeeded and a newer endpoint list
 replaces the local list.
+
+## Expose a service
+
+Exposure is device-owned. The provider may suggest rules, but only
+`expose.yaml` on the device is authoritative.
+
+```bash
+sudo fn expose add --network family --service ssh --port 22 --proto tcp --allow friends
+sudo fn expose ls
+```
+
+Only the named groups or hosts can reach the port. The provider cannot add
+exposure rules. To stop exposing it:
+
+```bash
+sudo fn expose rm --network family --service ssh
+```
+
+## Run at boot
+
+```bash
+sudo systemctl enable --now friendsnet-agent
+sudo systemctl enable --now friendsnet-nebula@<provider>-<network>
+```
+
+The agent reconciles on a loop; the Nebula units are supervised by systemd. If
+the provider is offline, existing Nebula tunnels keep working with the current
+certificate and the agent retries with backoff.
 
 ## Leave
 

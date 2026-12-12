@@ -49,9 +49,15 @@ func (i *Instance) hasNebulaCommands() bool {
 	return i.cfg.NebulaStartCommand != "" || i.cfg.NebulaReloadCommand != "" || i.cfg.NebulaStopCommand != ""
 }
 
-// supervisionMode resolves the precedence: explicit commands, then a systemd
-// deployment unit, then child supervision.
+// supervisionMode resolves the precedence: an explicit nebula_mode, then
+// configured commands, then a systemd deployment unit, then child supervision.
 func (i *Instance) supervisionMode() supervisionMode {
+	switch i.nebulaMode {
+	case NebulaModeChild:
+		return supervisionChild
+	case NebulaModeSystemd:
+		return supervisionSystemd
+	}
 	if i.hasNebulaCommands() {
 		return supervisionCommands
 	}
