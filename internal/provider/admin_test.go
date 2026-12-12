@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -282,6 +283,23 @@ func TestAdminFormActions(t *testing.T) {
 		}
 		if _, err := svc.Store().GetNetwork(ctx, bare.ID); err == nil {
 			t.Fatal("network still present after delete")
+		}
+	})
+
+	t.Run("delete network created through service", func(t *testing.T) {
+		n, err := svc.CreateNetwork(ctx, "with-ca", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := post("/networks/delete", url.Values{"id": {n.ID}})
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("status = %d", rec.Code)
+		}
+		if !strings.Contains(rec.Header().Get("Location"), "message=network+deleted") {
+			t.Fatalf("location = %q", rec.Header().Get("Location"))
+		}
+		if _, err := svc.Store().GetNetwork(ctx, n.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("network still present after delete: %v", err)
 		}
 	})
 

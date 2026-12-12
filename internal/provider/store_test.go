@@ -47,9 +47,7 @@ func TestDeleteNetworkGuard(t *testing.T) {
 		t.Fatal("network with only a revoked host was deleted")
 	}
 
-	// A network with neither hosts nor CAs deletes cleanly. Networks created
-	// through Service.CreateNetwork always carry a CA row, so exercise the
-	// success branch with a bare store row.
+	// A network with neither hosts nor CAs deletes cleanly.
 	bare := Network{ID: newID("nw"), ProviderID: svc.provider.ID, Name: "bare",
 		PrefixV4: "10.90.0.0/24", PrefixV6: "fd90::/64", Revision: 1, CreatedAt: now}
 	if err := svc.store.CreateNetwork(ctx, bare); err != nil {
@@ -62,12 +60,34 @@ func TestDeleteNetworkGuard(t *testing.T) {
 		t.Fatalf("bare network still present: %v", err)
 	}
 
-	// Documenting current behavior: a network created through
-	// Service.CreateNetwork keeps a CA row whose foreign key blocks deletion
-	// even once the host guard passes. Removing CAs is not exposed by the
-	// store, so the admin delete button cannot complete for such networks.
-	if err := svc.store.DeleteNetwork(ctx, n.ID); err == nil {
-		t.Fatal("CA-backed network with only a revoked host was deleted")
+	// A network created through Service.CreateNetwork always carries a CA row.
+	// It may also have invites and lighthouses, all of which reference the
+	// network and must be removed with it.
+	backed, err := svc.CreateNetwork(ctx, "backed", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newStoreInvite(t, svc, backed.ID, now.Add(time.Hour))
+	lh := LighthouseRecord{ID: newID("lh"), NetworkID: backed.ID, ProviderID: svc.provider.ID,
+		IdentityPubKey: "identity", TransferAddress: "lh1.example:20000",
+		NebulaIPs: []string{"10.90.0.1/32"}, Status: "ready", CreatedAt: now}
+	if err := svc.store.CreateLighthouse(ctx, lh); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.store.DeleteNetwork(ctx, backed.ID); err != nil {
+		t.Fatalf("CA-backed network was not deleted: %v", err)
+	}
+	if _, err := svc.store.GetNetwork(ctx, backed.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("CA-backed network still present: %v", err)
+	}
+	if cas, err := svc.store.ListCAs(ctx, backed.ID); err != nil || len(cas) != 0 {
+		t.Fatalf("CAs left behind: %v, %v", cas, err)
+	}
+	if invs, err := svc.store.ListInvites(ctx, backed.ID); err != nil || len(invs) != 0 {
+		t.Fatalf("invites left behind: %v, %v", invs, err)
+	}
+	if lhs, err := svc.store.ListLighthouses(ctx, backed.ID); err != nil || len(lhs) != 0 {
+		t.Fatalf("lighthouses left behind: %v, %v", lhs, err)
 	}
 }
 

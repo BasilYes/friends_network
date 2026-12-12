@@ -310,17 +310,37 @@ func (s *Store) ListNetworks(ctx context.Context) ([]Network, error) {
 	return out, rows.Err()
 }
 
-// DeleteNetwork deletes a network with no hosts.
+// DeleteNetwork deletes a network with no hosts, removing its dependent
+// lighthouses, invites, and CAs first so foreign keys do not block the delete.
 func (s *Store) DeleteNetwork(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
 	var n int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM hosts WHERE network_id=?`, id).Scan(&n); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM hosts WHERE network_id=?`, id).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
 		return fmt.Errorf("network has %d active hosts", n)
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM networks WHERE id=?`, id)
-	return err
+	dependents := []string{
+		`DELETE FROM transfer_endpoints WHERE lighthouse_id IN (SELECT id FROM lighthouses WHERE network_id=?)`,
+		`DELETE FROM lighthouses WHERE network_id=?`,
+		`DELETE FROM invites WHERE network_id=?`,
+		`DELETE FROM cas WHERE network_id=?`,
+	}
+	for _, q := range dependents {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM networks WHERE id=?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // BumpRevision increments a network revision and returns the new value.
