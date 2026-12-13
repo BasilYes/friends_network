@@ -39,13 +39,14 @@ test-e2e-nebula:
 vet:
 	go vet ./...
 
-# Version-scoped: only the binary-release artifacts for this VERSION are
-# replaced, so lighthouse image archives (dist/lighthouse) and bundles from
-# `make dist-lighthouse` survive a re-run. `make clean` still wipes $(DIST).
+# Auto-cleans every binary-release artifact in $(DIST) (any version) before
+# rebuilding, but leaves the lighthouse image archives in $(DIST)/lighthouse
+# and the friendsnet-lighthouse-* bundles from `make dist-lighthouse` alone.
+# `make clean` still wipes $(DIST) completely.
 dist:
 	@mkdir -p $(DIST)
+	@find $(DIST) -maxdepth 1 -name 'friendsnet-*-linux-*' ! -name 'friendsnet-lighthouse-*' -exec rm -rf {} +
 	@for arch in $(ARCHES); do \
-	  rm -rf $(DIST)/friendsnet-$(VERSION)-linux-$$arch $(DIST)/friendsnet-$(VERSION)-linux-$$arch.tar.gz; \
 	  mkdir -p $(DIST)/friendsnet-$(VERSION)-linux-$$arch; \
 	  for b in fnd fn fnl; do \
 	    CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o $(DIST)/friendsnet-$(VERSION)-linux-$$arch/$$b ./cmd/$$b || exit 1; \
@@ -57,7 +58,10 @@ dist:
 
 # Per-architecture lighthouse container archives. `type=docker` produces an
 # archive that `docker load` accepts on both classic and containerd daemons.
+# Auto-cleans every existing image archive (any version) first;
+# binary-release artifacts in $(DIST) are left alone.
 lighthouse-image:
+	@rm -rf $(DIST)/lighthouse
 	@mkdir -p $(DIST)/lighthouse
 	@for arch in $(LIGHTHOUSE_ARCHES); do \
 	  echo "building lighthouse image for linux/$$arch"; \
@@ -71,13 +75,16 @@ lighthouse-image:
 	@echo "lighthouse image archives in $(DIST)/lighthouse"
 
 # Offline bundle: image archive, compose file, environment example, guides, and
-# checksums, wrapped in a tarball per architecture.
+# checksums, wrapped in a tarball per architecture. Auto-cleans every existing
+# lighthouse bundle (any version) first; binary-release artifacts in $(DIST)
+# are left alone.
 dist-lighthouse: lighthouse-image
+	@find $(DIST) -maxdepth 1 -name 'friendsnet-lighthouse-*' -exec rm -rf {} +
 	@for arch in $(LIGHTHOUSE_ARCHES); do \
 	  name=friendsnet-lighthouse-$(VERSION)-linux-$$arch; \
 	  dir=$(DIST)/$$name; \
 	  img=$$name.tar; \
-	  rm -rf $$dir; mkdir -p $$dir; \
+	  mkdir -p $$dir; \
 	  cp $(DIST)/lighthouse/$$img $$dir/$$img; \
 	  cp deploy/compose/lighthouse.yml $$dir/compose.yml; \
 	  cp deploy/compose/lighthouse.env.example $$dir/lighthouse.env.example; \
