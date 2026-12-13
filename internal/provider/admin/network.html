@@ -1,0 +1,109 @@
+{{define "content"}}
+<section class="card">
+  <h1>Network {{.Network.Name}}</h1>
+  <dl class="props">
+    <div><dt>IPv6 prefix</dt><dd>{{.Network.PrefixV6}}</dd></div>
+    <div><dt>IPv4 prefix</dt><dd>{{.Network.PrefixV4}}</dd></div>
+    <div><dt>Groups</dt><dd>{{join .Network.Groups ", "}}</dd></div>
+    <div><dt>Revision</dt><dd>{{.Network.Revision}}</dd></div>
+    <div><dt>Created</dt><dd>{{.Network.CreatedAt.Format "2006-01-02 15:04"}}</dd></div>
+  </dl>
+  <p><a class="button" href="/invites?network={{.Network.Name}}">Create an invite</a>
+     <a class="button" href="/lighthouses?network={{.Network.Name}}">Claim a lighthouse</a></p>
+</section>
+
+<section class="card">
+  <h2>Certificate authorities</h2>
+  <div class="table-wrap">
+  <table>
+    <tr><th>Name</th><th>Fingerprint</th><th>Valid</th><th>Status</th><th></th></tr>
+    {{range .CAs}}<tr>
+      <td>{{.Name}}</td>
+      <td><code class="fp">{{.Fingerprint}}</code></td>
+      <td>{{.NotBefore.Format "2006-01-02"}} → {{.NotAfter.Format "2006-01-02"}}</td>
+      <td><span class="badge badge-{{.StatusLabel}}">{{.StatusLabel}}</span></td>
+      <td>
+        {{if .IsPredecessor}}
+        <form method="post" action="/networks/{{$.Network.Name}}/ca/retire" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit" class="button-small">Retire predecessor</button>
+        </form>
+        {{end}}
+      </td>
+    </tr>{{end}}
+  </table>
+  </div>
+  <form method="post" action="/networks/{{.Network.Name}}/ca/rotate" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit">Rotate CA</button>
+  </form>
+  <p class="muted">Rotation creates a successor CA and keeps the predecessor in the trust bundle. Retirement is refused while a live host certificate still depends on the predecessor.</p>
+</section>
+
+<section class="card">
+  <h2>Lighthouses</h2>
+  {{if .Lighthouses}}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Registration</th><th>Transfer endpoint</th><th>Underlay</th><th>Status</th><th></th></tr>
+    {{range .Lighthouses}}<tr>
+      <td><a href="/lighthouses/{{.ID}}">{{.ID}}</a></td>
+      <td>{{.TransferAddress}}</td>
+      <td>{{.UnderlayAddress}}</td>
+      <td>{{.Status}}</td>
+      <td><a class="button button-small" href="/lighthouses/{{.ID}}">Open</a></td>
+    </tr>{{end}}
+  </table>
+  </div>
+  {{else}}<p class="muted">No lighthouse claimed for this network. Invites are unavailable until one is claimed.</p>{{end}}
+</section>
+
+<section class="card">
+  <h2>Hosts</h2>
+  {{if .Hosts}}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Name</th><th>Addresses</th><th>Groups</th><th>Status</th><th>Expiry</th><th></th></tr>
+    {{range .Hosts}}<tr>
+      <td><a href="/hosts/{{.ID}}">{{.Name}}</a></td>
+      <td>{{join .Addresses ", "}}</td>
+      <td>{{join .Groups ", "}}</td>
+      <td><span class="badge badge-{{.Status}}">{{.Status}}</span></td>
+      <td>{{.CertNotAfter.Format "2006-01-02"}}{{if .Expiring}} <span class="badge badge-expiring">expiring</span>{{end}}</td>
+      <td><a class="button button-small" href="/hosts/{{.ID}}">Open</a></td>
+    </tr>{{end}}
+  </table>
+  </div>
+  {{else}}<p class="muted">No hosts enrolled in this network yet.</p>{{end}}
+</section>
+
+<section class="card">
+  <h2>Invites</h2>
+  {{if .Invites}}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Invite</th><th>Proposed name</th><th>Proposed groups</th><th>Expires</th><th>Status</th><th></th></tr>
+    {{range .Invites}}<tr>
+      <td><a href="/invites/{{.ID}}">{{.ID}}</a></td>
+      <td>{{.ProposedName}}</td>
+      <td>{{join .ProposedGroups ", "}}</td>
+      <td>{{.ExpiresAt.Format "2006-01-02 15:04"}}</td>
+      <td><span class="badge badge-{{.StatusLabel}}">{{.StatusLabel}}</span></td>
+      <td><a class="button button-small" href="/invites/{{.ID}}">Open</a></td>
+    </tr>{{end}}
+  </table>
+  </div>
+  {{else}}<p class="muted">No invites for this network.</p>{{end}}
+</section>
+
+<section class="card card-danger">
+  <h2>Delete network</h2>
+  <p class="muted">Deleting removes the network together with its CAs, lighthouse registrations, and invites. It is refused while the network still has hosts. Type the network name to confirm.</p>
+  <form method="post" action="/networks/{{.Network.Name}}/delete" class="stack">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="confirm">Type <code>{{.Network.Name}}</code> to confirm deletion</label>
+    <input id="confirm" name="confirm" autocomplete="off" required>
+    <button type="submit" class="danger">Delete network</button>
+  </form>
+</section>
+{{end}}

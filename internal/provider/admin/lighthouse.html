@@ -1,0 +1,29 @@
+{{define "content"}}
+<section class="card">
+  <h1>Lighthouse {{.Lh.ID}}</h1>
+  <dl class="props">
+    <div><dt>Network</dt><dd><a href="/networks/{{.NetworkName}}">{{.NetworkName}}</a></dd></div>
+    <div><dt>Instance ID</dt><dd>{{.Lh.InstanceID}}</dd></div>
+    <div><dt>Transfer endpoint</dt><dd>{{.Lh.TransferAddress}}</dd></div>
+    <div><dt>Underlay address</dt><dd>{{.Lh.UnderlayAddress}}</dd></div>
+    <div><dt>Nebula UDP port</dt><dd>{{.Lh.UDPPort}}</dd></div>
+    <div><dt>Overlay addresses</dt><dd>{{join .Lh.OverlayIPs ", "}}</dd></div>
+    <div><dt>Groups</dt><dd>{{join .Lh.Groups ", "}}</dd></div>
+    <div><dt>Status</dt><dd>{{.Lh.Status}}</dd></div>
+    <div><dt>Last seen</dt><dd>{{.Lh.LastSeen.Format "2006-01-02 15:04"}}</dd></div>
+    <div><dt>Created</dt><dd>{{.Lh.CreatedAt.Format "2006-01-02 15:04"}}</dd></div>
+  </dl>
+</section>
+
+<section class="card card-danger">
+  <h2>Revoke lighthouse</h2>
+  <p class="muted">Revocation closes the outbound tunnel, stops the lighthouse's transfer listener for this provider, and removes the registration. Hosts lose their relay path to this provider until another lighthouse is claimed.</p>
+  <form method="post" action="/lighthouses/{{.Lh.ID}}/revoke" class="stack">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="confirm" value="revoke">
+    <label for="lh-revoke">Confirm revocation</label>
+    <input id="lh-revoke" type="checkbox" name="agree" required>
+    <button type="submit" class="danger">Revoke lighthouse</button>
+  </form>
+</section>
+{{end}}

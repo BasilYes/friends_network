@@ -1,0 +1,13 @@
+{{define "content"}}
+<section class="card card-narrow">
+  <h1>Sign in to {{.ProviderName}}</h1>
+  <p class="muted">The provider console listens on loopback only. Sign in with the admin password and a current TOTP code.</p>
+  <form method="post" action="/login" class="stack">
+    <label for="password">Password</label>
+    <input id="password" type="password" name="password" autocomplete="current-password" required autofocus>
+    <label for="totp">TOTP code</label>
+    <input id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required>
+    <button type="submit">Sign in</button>
+  </form>
+</section>
+{{end}}

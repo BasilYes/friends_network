@@ -52,7 +52,12 @@ func newHarness(t *testing.T) *harness {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &harness{svc: svc, ctx: ctx, cancel: cancel, admin: admin, dir: dir}
-	go provider.NewServer(svc).Run(ctx)
+	psrv, err := provider.NewServer(svc)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	go psrv.Run(ctx)
 	waitDial(t, admin)
 	t.Cleanup(func() {
 		cancel()

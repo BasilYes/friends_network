@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,15 +13,17 @@ import (
 	"github.com/basilyes/friends_network/internal/auth"
 )
 
-// newAdminMux builds the loopback admin UI around a fresh service without
-// starting any listener.
-func newAdminMux(t *testing.T) (*Service, *http.ServeMux) {
+// newAdminConsole builds the loopback console around a fresh service without
+// starting any listener. The returned handler carries the security-header
+// wrapper, exactly like the served admin listener.
+func newAdminConsole(t *testing.T) (*Service, *Server, http.Handler) {
 	t.Helper()
 	svc := newTestService(t)
-	srv := NewServer(svc)
-	mux := http.NewServeMux()
-	srv.adminRoutes(mux)
-	return svc, mux
+	srv, err := NewServer(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc, srv, srv.AdminHandler()
 }
 
 // totpFor returns the currently valid TOTP code for the service's admin.
@@ -72,10 +73,10 @@ func loginPost(password, totp string) *http.Request {
 }
 
 // loginCookie performs a correct login and returns the session cookie.
-func loginCookie(t *testing.T, mux *http.ServeMux, svc *Service) *http.Cookie {
+func loginCookie(t *testing.T, h http.Handler, svc *Service) *http.Cookie {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, loginPost("password123", totpFor(t, svc)))
+	h.ServeHTTP(rec, loginPost("password123", totpFor(t, svc)))
 	res := rec.Result()
 	if res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("login status = %d", res.StatusCode)
@@ -89,12 +90,62 @@ func loginCookie(t *testing.T, mux *http.ServeMux, svc *Service) *http.Cookie {
 	return nil
 }
 
+// csrfFor returns the session-bound request token for a session cookie.
+func csrfFor(srv *Server, cookie *http.Cookie) string {
+	return srv.csrfToken(cookie.Value)
+}
+
+// withCSRF returns a copy of form carrying the session's request token.
+func withCSRF(form url.Values, csrf string) url.Values {
+	out := url.Values{}
+	for k, v := range form {
+		out[k] = v
+	}
+	out.Set("csrf", csrf)
+	return out
+}
+
+// consoleGet issues an authenticated GET. A nil cookie requests anonymously.
+func consoleGet(h http.Handler, cookie *http.Cookie, path string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, path, nil)
+	if cookie != nil {
+		r.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	return rec
+}
+
+// consolePost issues an authenticated form POST carrying the request token.
+func consolePost(h http.Handler, cookie *http.Cookie, csrf string, path string, form url.Values) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(withCSRF(form, csrf).Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	return rec
+}
+
+// bodyOf reads a recorded response body.
+func bodyOf(rec *httptest.ResponseRecorder) string { return rec.Body.String() }
+
+// flashOf decodes the message and error flash from a redirect location.
+func flashOf(t *testing.T, loc string) (message, errMsg string) {
+	t.Helper()
+	u, err := url.Parse(loc)
+	if err != nil {
+		t.Fatalf("bad redirect location %q: %v", loc, err)
+	}
+	q := u.Query()
+	return q.Get("message"), q.Get("error")
+}
+
 func TestAdminRedirectsUnauthenticatedToLogin(t *testing.T) {
-	_, mux := newAdminMux(t)
-	for _, path := range []string{"/", "/networks", "/invites", "/audit", "/hosts/revoke"} {
+	_, _, h := newAdminConsole(t)
+	for _, path := range []string{"/", "/networks", "/networks/family", "/hosts", "/hosts/host_x", "/invites", "/invites/inv_x", "/lighthouses", "/lighthouses/lh_x", "/audit", "/settings", "/unknown/path"} {
 		t.Run(path, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 			res := rec.Result()
 			if res.StatusCode != http.StatusSeeOther {
 				t.Fatalf("status = %d, want 303", res.StatusCode)
@@ -108,17 +159,17 @@ func TestAdminRedirectsUnauthenticatedToLogin(t *testing.T) {
 }
 
 func TestAdminLoginRejectsBadCredentials(t *testing.T) {
-	svc, mux := newAdminMux(t)
+	svc, _, h := newAdminConsole(t)
 	ctx := context.Background()
 
 	t.Run("wrong password", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, loginPost("not-the-password", totpFor(t, svc)))
+		h.ServeHTTP(rec, loginPost("not-the-password", totpFor(t, svc)))
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("status = %d, want 401", rec.Code)
 		}
-		if !strings.Contains(rec.Body.String(), "invalid password or code") {
-			t.Fatalf("body = %q", rec.Body.String())
+		if !strings.Contains(bodyOf(rec), "invalid password or code") {
+			t.Fatalf("body = %q", bodyOf(rec))
 		}
 		entries, err := svc.Store().ListAudit(ctx, 20)
 		if err != nil {
@@ -137,7 +188,7 @@ func TestAdminLoginRejectsBadCredentials(t *testing.T) {
 
 	t.Run("wrong totp", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, loginPost("password123", wrongTOTPCode(t, svc)))
+		h.ServeHTTP(rec, loginPost("password123", wrongTOTPCode(t, svc)))
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("status = %d, want 401", rec.Code)
 		}
@@ -145,9 +196,9 @@ func TestAdminLoginRejectsBadCredentials(t *testing.T) {
 }
 
 func TestAdminLoginGrantsSession(t *testing.T) {
-	svc, mux := newAdminMux(t)
+	svc, _, h := newAdminConsole(t)
 	ctx := context.Background()
-	cookie := loginCookie(t, mux, svc)
+	cookie := loginCookie(t, h, svc)
 
 	// The session is a real store row.
 	if _, err := svc.Store().GetSession(ctx, cookie.Value); err != nil {
@@ -156,10 +207,7 @@ func TestAdminLoginGrantsSession(t *testing.T) {
 
 	// Protected routes succeed with the session cookie.
 	for _, path := range []string{"/", "/audit"} {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookie.Value})
-		mux.ServeHTTP(rec, req)
+		rec := consoleGet(h, cookie, path)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s with session: status %d, want 200", path, rec.Code)
 		}
@@ -169,7 +217,7 @@ func TestAdminLoginGrantsSession(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "sess_bogus"})
-	mux.ServeHTTP(rec, req)
+	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("bogus session status = %d, want 303", rec.Code)
 	}
@@ -179,14 +227,11 @@ func TestAdminLoginGrantsSession(t *testing.T) {
 }
 
 func TestAdminLogoutRevokesSession(t *testing.T) {
-	svc, mux := newAdminMux(t)
+	svc, srv, h := newAdminConsole(t)
 	ctx := context.Background()
-	cookie := loginCookie(t, mux, svc)
+	cookie := loginCookie(t, h, svc)
 
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/logout", nil)
-	req.AddCookie(cookie)
-	mux.ServeHTTP(rec, req)
+	rec := consolePost(h, cookie, csrfFor(srv, cookie), "/logout", url.Values{})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("logout status = %d, want 303", rec.Code)
 	}
@@ -208,149 +253,175 @@ func TestAdminLogoutRevokesSession(t *testing.T) {
 		t.Fatal("session still valid after logout")
 	}
 	// The old cookie no longer grants access.
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/", nil)
-	req.AddCookie(cookie)
-	mux.ServeHTTP(rec, req)
+	rec = consoleGet(h, cookie, "/")
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
 		t.Fatalf("revoked cookie still works: status %d location %q", rec.Code, rec.Header().Get("Location"))
 	}
 }
 
 func TestAdminLoginRateLimited(t *testing.T) {
-	svc, mux := newAdminMux(t)
+	svc, _, h := newAdminConsole(t)
 	correct := totpFor(t, svc)
 
 	// Ten failing attempts are answered, then the limiter refuses any
 	// further attempt from the same address, even with correct credentials.
 	for i := 0; i < 10; i++ {
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, loginPost("wrong-password", correct))
+		h.ServeHTTP(rec, loginPost("wrong-password", correct))
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("attempt %d: status %d, want 401", i, rec.Code)
 		}
 	}
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, loginPost("password123", correct))
+	h.ServeHTTP(rec, loginPost("password123", correct))
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("status = %d, want 429", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "too many login attempts") {
-		t.Fatalf("body = %q", rec.Body.String())
+	if !strings.Contains(bodyOf(rec), "too many login attempts") {
+		t.Fatalf("body = %q", bodyOf(rec))
 	}
 }
 
-func TestAdminFormActions(t *testing.T) {
-	svc, mux := newAdminMux(t)
+// TestAdminRouteTable enumerates the console's route table: authenticated GETs
+// answer 200 or 404, mutations answer 303 or 4xx, and unknown paths answer
+// 404 rather than falling into a page.
+func TestAdminRouteTable(t *testing.T) {
+	svc, srv, h := newAdminConsole(t)
+	cookie := loginCookie(t, h, svc)
+	csrf := csrfFor(srv, cookie)
 	ctx := context.Background()
-	cookie := loginCookie(t, mux, svc)
-	post := func(path string, form url.Values) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
-		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		r.AddCookie(cookie)
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, r)
-		return rec
+
+	// Seed one object of each kind so detail routes exist too.
+	net, err := svc.CreateNetwork(ctx, "family", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := svc.store.GetActiveCA(ctx, net.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	lh := LighthouseRecord{ID: newID("lh"), NetworkID: net.ID, ProviderID: svc.provider.ID,
+		IdentityPubKey: "identity", TLSPin: "pin", TransferPort: 20000, TransferAddress: "lh.example:20000",
+		Status: "claimed", CreatedAt: now}
+	if err := svc.store.CreateLighthouse(ctx, lh); err != nil {
+		t.Fatal(err)
+	}
+	dev, err := svc.store.UpsertDevice(ctx, Device{ID: newID("dev"), ProviderID: svc.provider.ID,
+		APIPubKey: "device-key", Name: "laptop", OS: "linux", Arch: "amd64", AgentVersion: "test",
+		CreatedAt: now, LastSeen: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := Host{ID: newID("host"), NetworkID: net.ID, DeviceID: dev.ID, Name: "laptop",
+		Addresses: []string{"10.0.0.1/24"}, CAID: ca.ID, CertNotBefore: now, CertNotAfter: now.Add(90 * 24 * time.Hour),
+		LastSeen: now, CreatedAt: now, UpdatedAt: now}
+	if err := svc.store.CreateHost(ctx, host); err != nil {
+		t.Fatal(err)
+	}
+	inv := Invite{ID: newID("inv"), NetworkID: net.ID, TokenHash: "hash", ExpiresAt: now.Add(24 * time.Hour), CreatedAt: now}
+	if err := svc.store.CreateInvite(ctx, inv); err != nil {
+		t.Fatal(err)
+	}
+	sess := Session{ID: newID("sess"), ProviderID: svc.provider.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	if err := svc.store.CreateSession(ctx, sess); err != nil {
+		t.Fatal(err)
 	}
 
-	t.Run("create network", func(t *testing.T) {
-		rec := post("/networks", url.Values{"name": {"friends"}, "groups": {"alpha, beta"}})
-		if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "message=") {
-			t.Fatalf("status %d location %q", rec.Code, rec.Header().Get("Location"))
-		}
-		n, err := svc.Store().GetNetworkByName(ctx, "friends")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(n.Groups) != 2 || n.Groups[0] != "alpha" || n.Groups[1] != "beta" {
-			t.Fatalf("groups = %v", n.Groups)
-		}
-	})
-
-	t.Run("delete host-free network", func(t *testing.T) {
-		now := time.Now()
-		bare := Network{ID: newID("nw"), ProviderID: svc.provider.ID, Name: "bare",
-			PrefixV4: "10.90.0.0/24", PrefixV6: "fd90::/64", Revision: 1, CreatedAt: now}
-		if err := svc.Store().CreateNetwork(ctx, bare); err != nil {
-			t.Fatal(err)
-		}
-		rec := post("/networks/delete", url.Values{"id": {bare.ID}})
-		if rec.Code != http.StatusSeeOther {
-			t.Fatalf("status = %d", rec.Code)
-		}
-		if !strings.Contains(rec.Header().Get("Location"), "message=network+deleted") {
-			t.Fatalf("location = %q", rec.Header().Get("Location"))
-		}
-		if _, err := svc.Store().GetNetwork(ctx, bare.ID); err == nil {
-			t.Fatal("network still present after delete")
-		}
-	})
-
-	t.Run("delete network created through service", func(t *testing.T) {
-		n, err := svc.CreateNetwork(ctx, "with-ca", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		rec := post("/networks/delete", url.Values{"id": {n.ID}})
-		if rec.Code != http.StatusSeeOther {
-			t.Fatalf("status = %d", rec.Code)
-		}
-		if !strings.Contains(rec.Header().Get("Location"), "message=network+deleted") {
-			t.Fatalf("location = %q", rec.Header().Get("Location"))
-		}
-		if _, err := svc.Store().GetNetwork(ctx, n.ID); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("network still present after delete: %v", err)
-		}
-	})
-
-	t.Run("invites page renders", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/invites?network=friends", nil)
-		r.AddCookie(cookie)
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, r)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d", rec.Code)
-		}
-		if !strings.Contains(rec.Body.String(), "Invites for friends") {
-			t.Fatalf("body = %q", rec.Body.String())
-		}
-	})
-
-	t.Run("delete unknown network id is idempotent", func(t *testing.T) {
-		rec := post("/networks/delete", url.Values{"id": {"nw_nope"}})
-		if rec.Code != http.StatusSeeOther {
-			t.Fatalf("status = %d", rec.Code)
-		}
-		// Deleting a row that does not exist affects zero rows and is not an
-		// error, so the handler reports success.
-		if !strings.Contains(rec.Header().Get("Location"), "message=network+deleted") {
-			t.Fatalf("location = %q", rec.Header().Get("Location"))
-		}
-	})
-
-	// The remaining form handlers surface service errors as redirects.
-	errorCases := []struct {
-		name string
-		path string
-		form url.Values
+	gets := []struct {
+		path   string
+		status int
 	}{
-		{"invite create without lighthouse", "/invites", url.Values{"network": {"friends"}, "days": {"7"}}},
-		{"invite revoke unknown", "/invites/revoke", url.Values{"id": {"inv_nope"}}},
-		{"host revoke unknown", "/hosts/revoke", url.Values{"id": {"host_nope"}}},
-		{"host groups unknown", "/hosts/groups", url.Values{"id": {"host_nope"}, "groups": {"admin"}}},
-		{"ca rotate unknown network", "/cas/rotate", url.Values{"network": {"nope"}}},
-		{"ca retire unknown network", "/cas/retire", url.Values{"network": {"nope"}}},
-		{"lighthouse revoke unknown", "/lighthouses/revoke", url.Values{"id": {"lh_nope"}}},
+		{"/", 200},
+		{"/networks", 200},
+		{"/networks/family", 200},
+		{"/networks/missing", 404},
+		{"/hosts", 200},
+		{"/hosts/" + host.ID, 200},
+		{"/hosts/host_missing", 404},
+		{"/lighthouses", 200},
+		{"/lighthouses/" + lh.ID, 200},
+		{"/lighthouses/lh_missing", 404},
+		{"/invites", 200},
+		{"/invites/" + inv.ID, 200},
+		{"/invites/inv_missing", 404},
+		{"/settings", 200},
+		{"/audit", 200},
+		{"/assets/admin.css", 200},
+		{"/assets/admin.js", 200},
+		{"/assets/nope.js", 404},
+		{"/nowhere/at/all", 404},
 	}
-	for _, tt := range errorCases {
-		t.Run(tt.name, func(t *testing.T) {
-			rec := post(tt.path, tt.form)
-			if rec.Code != http.StatusSeeOther {
-				t.Fatalf("status = %d, want 303", rec.Code)
-			}
-			if !strings.Contains(rec.Header().Get("Location"), "error=") {
-				t.Fatalf("location = %q, want an error redirect", rec.Header().Get("Location"))
+	for _, tt := range gets {
+		t.Run("GET "+tt.path, func(t *testing.T) {
+			rec := consoleGet(h, cookie, tt.path)
+			if rec.Code != tt.status {
+				t.Fatalf("status = %d, want %d", rec.Code, tt.status)
 			}
 		})
+	}
+
+	// Unknown claim jobs and unknown objects answer 404.
+	if rec := consoleGet(h, cookie, "/lighthouses/claim/claim_missing"); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown claim job status = %d, want 404", rec.Code)
+	}
+
+	// Mutations redirect or refuse; nothing here should 500.
+	mutations := []struct {
+		path   string
+		form   url.Values
+		status int
+	}{
+		{"/networks", url.Values{"name": {"second"}, "groups": {""}}, http.StatusSeeOther},
+		{"/networks/family/delete", url.Values{"confirm": {"wrong"}}, http.StatusSeeOther},
+		{"/networks/family/ca/rotate", url.Values{}, http.StatusSeeOther},
+		{"/networks/family/ca/retire", url.Values{}, http.StatusSeeOther},
+		{"/lighthouses/claim", url.Values{"network": {"family"}, "link": {"not-a-link"}}, http.StatusSeeOther},
+		{"/lighthouses/" + lh.ID + "/revoke", url.Values{"confirm": {"revoke"}}, http.StatusSeeOther},
+		{"/hosts/" + host.ID + "/groups", url.Values{"groups": {"admin"}}, http.StatusSeeOther},
+		{"/hosts/" + host.ID + "/revoke", url.Values{"confirm": {"revoke"}}, http.StatusSeeOther},
+		{"/invites", url.Values{"network": {"family"}, "days": {"1"}}, http.StatusBadRequest},
+		{"/invites/" + inv.ID + "/revoke", url.Values{"confirm": {"revoke"}}, http.StatusSeeOther},
+		{"/settings/identity/rotate", url.Values{"confirm": {"nope"}}, http.StatusSeeOther},
+		{"/settings/sessions/" + sess.ID + "/revoke", url.Values{"confirm": {"revoke"}}, http.StatusSeeOther},
+		{"/logout", url.Values{}, http.StatusSeeOther},
+	}
+	for _, tt := range mutations {
+		t.Run("POST "+tt.path, func(t *testing.T) {
+			rec := consolePost(h, cookie, csrf, tt.path, tt.form)
+			if rec.Code != tt.status {
+				t.Fatalf("status = %d, want %d (location %q)", rec.Code, tt.status, rec.Header().Get("Location"))
+			}
+		})
+	}
+}
+
+// TestAdminFlashSurvivesRedirect checks the message=/error= flash contract:
+// a redirect carries the flash and the target page renders it inside the
+// layout.
+func TestAdminFlashSurvivesRedirect(t *testing.T) {
+	svc, srv, h := newAdminConsole(t)
+	cookie := loginCookie(t, h, svc)
+	csrf := csrfFor(srv, cookie)
+
+	rec := consolePost(h, cookie, csrf, "/networks", url.Values{"name": {"family"}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	loc := rec.Header().Get("Location")
+	if !strings.Contains(loc, "message=") {
+		t.Fatalf("location = %q, want a message flash", loc)
+	}
+
+	rec = consoleGet(h, cookie, loc)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("follow-up status = %d", rec.Code)
+	}
+	body := bodyOf(rec)
+	if !strings.Contains(body, "network &#34;family&#34; created") {
+		t.Fatalf("flash message not rendered in page: %q", body)
+	}
+	if !strings.Contains(body, "flash-ok") {
+		t.Fatal("flash message not rendered inside the layout flash region")
 	}
 }

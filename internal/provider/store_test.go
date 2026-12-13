@@ -229,3 +229,100 @@ func TestLighthouseRegistrationIdentity(t *testing.T) {
 		t.Fatal("duplicate instance registration for one network accepted")
 	}
 }
+
+func TestListAllInvites(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	family, err := svc.CreateNetwork(ctx, "family", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	friends, err := svc.CreateNetwork(ctx, "friends", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(networkID string, expires time.Time) Invite {
+		return Invite{ID: newID("inv"), NetworkID: networkID, TokenHash: "hash-" + newID("tok"),
+			ExpiresAt: expires, CreatedAt: now}
+	}
+	// Two invites in one network, one in the other. Timestamps are unix
+	// seconds, so stagger them by minutes for a stable newest-first order.
+	first := mk(family.ID, now.Add(time.Hour))
+	first.CreatedAt = now.Add(-3 * time.Minute)
+	if err := svc.store.CreateInvite(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	second := mk(friends.ID, now.Add(2*time.Hour))
+	second.CreatedAt = now.Add(-2 * time.Minute)
+	if err := svc.store.CreateInvite(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	third := mk(family.ID, now.Add(3*time.Hour))
+	third.CreatedAt = now.Add(-1 * time.Minute)
+	if err := svc.store.CreateInvite(ctx, third); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := svc.store.ListAllInvites(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("ListAllInvites returned %d invites, want 3", len(all))
+	}
+	seen := map[string]bool{}
+	for _, inv := range all {
+		seen[inv.ID] = true
+	}
+	for _, want := range []string{first.ID, second.ID, third.ID} {
+		if !seen[want] {
+			t.Errorf("invite %s missing from the global listing", want)
+		}
+	}
+	// Newest first.
+	if all[0].ID != third.ID || all[len(all)-1].ID != first.ID {
+		t.Fatalf("ListAllInvites is not newest-first: %+v", all)
+	}
+}
+
+func TestListSessions(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	live := Session{ID: newID("sess"), ProviderID: svc.provider.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	expired := Session{ID: newID("sess"), ProviderID: svc.provider.ID, CreatedAt: now.Add(-2 * time.Hour), ExpiresAt: now.Add(-time.Hour)}
+	revoked := Session{ID: newID("sess"), ProviderID: svc.provider.ID, CreatedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour)}
+	for _, sess := range []Session{live, expired, revoked} {
+		if err := svc.store.CreateSession(ctx, sess); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.store.RevokeSession(ctx, revoked.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := svc.store.ListSessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]Session{}
+	for _, sess := range all {
+		byID[sess.ID] = sess
+	}
+	// Every row kind is returned; callers decide what "live" means.
+	got, ok := byID[live.ID]
+	if !ok || got.RevokedAt != nil {
+		t.Fatalf("live session missing or marked: %+v", got)
+	}
+	got, ok = byID[expired.ID]
+	if !ok {
+		t.Fatal("expired session missing from ListSessions")
+	}
+	got, ok = byID[revoked.ID]
+	if !ok || got.RevokedAt == nil {
+		t.Fatalf("revoked session missing or unmarked: %+v", got)
+	}
+}

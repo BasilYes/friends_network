@@ -1,0 +1,33 @@
+{{define "content"}}
+<section class="card">
+  <h1>Audit log</h1>
+  <p class="muted">The most recent {{.Window}} entries are retained{{if .HasFilters}}; filters are active{{end}}.</p>
+  <form method="get" action="/audit" class="filter">
+    <label for="action">Action</label>
+    <input id="action" name="action" value="{{.FilterAction}}" placeholder="e.g. host.revoke">
+    <label for="actor">Actor</label>
+    <input id="actor" name="actor" value="{{.FilterActor}}" placeholder="e.g. admin">
+    <button type="submit">Apply</button>
+    {{if .HasFilters}}<a class="button button-small" href="/audit">Clear filters</a>{{end}}
+  </form>
+  {{if .ActiveChips}}
+  <p class="chips">
+    {{range .ActiveChips}}<span class="chip">{{.}}</span>{{end}}
+  </p>
+  {{end}}
+  {{if .Entries}}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr>
+    {{range .Entries}}<tr>
+      <td>{{.At.Format "2006-01-02 15:04:05"}}</td>
+      <td>{{.Actor}}</td>
+      <td>{{.Action}}</td>
+      <td>{{.Target}}</td>
+      <td><code class="block">{{.Details}}</code></td>
+    </tr>{{end}}
+  </table>
+  </div>
+  {{else}}<p class="muted">No matching entries.</p>{{end}}
+</section>
+{{end}}

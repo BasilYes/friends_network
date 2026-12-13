@@ -1,0 +1,44 @@
+{{define "content"}}
+<section class="card">
+  <h1>Invite {{.Invite.ID}}</h1>
+  {{if .Link}}
+  <div class="oneshot">
+    <h2>Share this link now</h2>
+    <p class="flash flash-warn" role="alert">This link is shown <strong>only once</strong> and cannot be shown again. Only a hash of its token is stored.</p>
+    <p>Expires {{.Invite.ExpiresAt.Format "2006-01-02 15:04"}}.</p>
+    <div class="copyrow">
+      <input id="invite-link" class="linkbox" value="{{.Link}}" readonly>
+      <button type="button" class="copy" data-copy="#invite-link">Copy link</button>
+    </div>
+    <p class="muted">If copying fails, select the text above and copy manually.</p>
+    <p>Enroll a device with:
+      <code class="block">fn join &lt;invite-url&gt; --expected-cp {{.Fingerprint}} --expected-ca &lt;ca-fingerprint&gt;</code>
+    </p>
+  </div>
+  {{else}}
+  <p class="flash flash-warn" role="alert">This invite's link was shown once at creation and cannot be shown again.</p>
+  {{end}}
+  <dl class="props">
+    <div><dt>Network</dt><dd><a href="/networks/{{.NetworkName}}">{{.NetworkName}}</a></dd></div>
+    <div><dt>Proposed name</dt><dd>{{.Invite.ProposedName}}</dd></div>
+    <div><dt>Proposed groups</dt><dd>{{join .Invite.ProposedGroups ", "}}</dd></div>
+    <div><dt>Created</dt><dd>{{.Invite.CreatedAt.Format "2006-01-02 15:04"}}</dd></div>
+    <div><dt>Expires</dt><dd>{{.Invite.ExpiresAt.Format "2006-01-02 15:04"}}</dd></div>
+    <div><dt>Status</dt><dd><span class="badge badge-{{.StatusLabel}}">{{.StatusLabel}}</span></dd></div>
+  </dl>
+</section>
+
+{{if .Revocable}}
+<section class="card card-danger">
+  <h2>Revoke invite</h2>
+  <p class="muted">Revocation makes the link unusable immediately and removes its published hash from the lighthouse.</p>
+  <form method="post" action="/invites/{{.Invite.ID}}/revoke" class="stack">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="confirm" value="revoke">
+    <label for="invite-revoke">Confirm revocation</label>
+    <input id="invite-revoke" type="checkbox" name="agree" required>
+    <button type="submit" class="danger">Revoke invite</button>
+  </form>
+</section>
+{{end}}
+{{end}}

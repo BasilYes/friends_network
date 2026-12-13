@@ -96,6 +96,73 @@ fn join <invite-url> --expected-cp <control-plane-fingerprint> --expected-ca <ca
 sudo systemctl enable --now friendsnet-agent
 ```
 
+The provider-side steps above (network and invite creation) can also be done
+from the admin console in a browser.
+
+## Admin UI
+
+The admin console is the loopback web interface at `http://127.0.0.1:8444`.
+Sign in with the admin password and a current TOTP code. The listener binds
+loopback only and is never exposed through a lighthouse transfer endpoint;
+for remote administration, forward the port over SSH. The console serves its
+own templates, stylesheet, and script from the provider itself, so it renders
+fully without internet access, adapts to dark color schemes and small
+viewports, and sends restrictive security headers (same-origin content
+security policy, no framing, no referrer) on every response.
+
+Route map:
+
+| Route | Purpose |
+| --- | --- |
+| `GET /` | Overview: guided next provisioning step and inventory counts |
+| `GET /networks`, `POST /networks` | Network list and explicit create form |
+| `GET /networks/{name}` | Network detail: prefixes, groups, revision, CAs, lighthouses, hosts, invites |
+| `POST /networks/{name}/delete` | Typed-confirmation deletion (refused while hosts exist) |
+| `POST /networks/{name}/ca/rotate`, `POST /networks/{name}/ca/retire` | CA lifecycle |
+| `GET /lighthouses`, `POST /lighthouses/claim` | Lighthouse list and claim form |
+| `GET /lighthouses/claim/{job}` | Asynchronous claim progress (auto-refreshing) |
+| `GET /lighthouses/{id}`, `POST /lighthouses/{id}/revoke` | Lighthouse detail and revocation |
+| `GET /hosts`, `GET /hosts/{id}` | Host inventory with active/stale/revoked status |
+| `POST /hosts/{id}/groups`, `POST /hosts/{id}/revoke` | Group reissue and confirmed revocation |
+| `GET /invites`, `POST /invites` | Global invite listing, filter, and creation |
+| `GET /invites/{id}`, `POST /invites/{id}/revoke` | One-shot invite view and confirmed revocation |
+| `GET /settings`, `POST /settings/identity/rotate` | Fingerprint, sessions, typed identity rotation |
+| `POST /settings/sessions/{id}/revoke` | Session revocation (self-revocation signs out) |
+| `GET /audit` | Retained audit window with action and actor filters |
+| `GET /login`, `POST /login`, `POST /logout`, `GET /assets/{file}` | Sign-in, sign-out, console assets |
+
+Every console form that changes provider state carries a token bound to
+the signed-in session; requests without it — or carrying a foreign `Origin` —
+are rejected, so the console cannot be driven cross-site. Sign-in itself has
+no session yet and is origin-checked and rate-limited instead.
+
+### One-shot invite links
+
+Creating an invite in the console redirects to a dedicated view that shows
+the full join link once, with a copy button and its expiry. Only a hash of
+the token is stored, so the link **cannot be shown again**: refreshing that
+view, or opening the invite later from the listing, shows identity, expiry,
+proposed name, groups, and status but never the link. Copy the link before
+leaving the view.
+
+### Asynchronous lighthouse claims
+
+Claiming a lighthouse from the console runs in the background because the
+claim dials out and can take minutes when the lighthouse requires approval.
+Submitting the form starts a job and redirects to a progress page that
+refreshes on its own; on success it lands on the new lighthouse's page, and
+on rejection it shows the actionable error with the submitted network and
+link preserved for retry. Only one pending claim per network is allowed.
+Claim progress is kept in memory only and is never persisted:
+
+- If the provider restarts mid-claim, the progress page is gone and the
+  listing shows only stored registrations. Check whether the claim actually
+  landed with `fnd lighthouse ls`; the claim code is single-use, so a retry
+  with the same link may be rejected — ask the lighthouse operator for a
+  fresh link if needed.
+- A claim stuck longer than ten minutes is dropped from memory; start it
+  again from the lighthouses page.
+
 ## Networks and CAs
 
 ```bash

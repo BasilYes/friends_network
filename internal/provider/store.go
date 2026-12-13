@@ -846,6 +846,25 @@ func (s *Store) ListInvites(ctx context.Context, networkID string) ([]Invite, er
 	return out, rows.Err()
 }
 
+// ListAllInvites returns every invite across all networks, newest first. The
+// console's invite listing is global; ListInvites requires a network.
+func (s *Store) ListAllInvites(ctx context.Context) ([]Invite, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+inviteCols+` FROM invites ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Invite
+	for rows.Next() {
+		i, err := scanInvite(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *i)
+	}
+	return out, rows.Err()
+}
+
 // MarkInviteUsed atomically consumes an invite. It returns false when the
 // invite was concurrently used or revoked.
 func (s *Store) MarkInviteUsed(ctx context.Context, id, hostID string) (bool, error) {
@@ -937,6 +956,28 @@ func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
 func (s *Store) RevokeSession(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET revoked_at=? WHERE id=?`, time.Now().Unix(), id)
 	return err
+}
+
+// ListSessions returns every session row for the provider, including
+// expired and revoked ones. Callers decide what "live" means.
+func (s *Store) ListSessions(ctx context.Context) ([]Session, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,provider_id,created_at,expires_at,revoked_at FROM sessions ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Session
+	for rows.Next() {
+		var sess Session
+		var created, exp int64
+		var revoked sql.NullInt64
+		if err := rows.Scan(&sess.ID, &sess.ProviderID, &created, &exp, &revoked); err != nil {
+			return nil, err
+		}
+		sess.CreatedAt, sess.ExpiresAt, sess.RevokedAt = fromUnix(created), fromUnix(exp), ptrTime(revoked)
+		out = append(out, sess)
+	}
+	return out, rows.Err()
 }
 
 // UpdateProviderControlPlane replaces the provider control-plane identity.

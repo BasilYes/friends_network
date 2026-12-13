@@ -1,0 +1,50 @@
+{{define "content"}}
+<section class="card">
+  <h1>Provider settings</h1>
+  <dl class="props">
+    <div><dt>Provider</dt><dd>{{.ProviderName}}</dd></div>
+    <div><dt>Control-plane fingerprint</dt><dd><code class="fp">{{.Fingerprint}}</code></dd></div>
+    <div><dt>Created</dt><dd>{{.ProviderCreated.Format "2006-01-02 15:04"}}</dd></div>
+    <div><dt>Certificate lifetime</dt><dd>{{.CertLifetimeDays}} days</dd></div>
+  </dl>
+  <p class="muted">Devices verify the control-plane fingerprint when joining. Distribute it through a channel you already trust.</p>
+</section>
+
+<section class="card card-danger">
+  <h2>Rotate control-plane identity</h2>
+  <p class="muted">Rotation generates a new signing key and certificate. It <strong>invalidates every unused invite</strong>, and every lighthouse pinned to the old identity must be re-claimed before hosts can fetch state again. This cannot be undone.</p>
+  <form method="post" action="/settings/identity/rotate" class="stack">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="confirm">Type <code>rotate</code> to confirm</label>
+    <input id="confirm" name="confirm" autocomplete="off" required>
+    <button type="submit" class="danger">Rotate identity</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Active sessions</h2>
+  {{if .Sessions}}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Session</th><th>Created</th><th>Expires</th><th></th><th></th></tr>
+    {{range .Sessions}}<tr>
+      <td><code>{{.ID}}</code>{{if .Current}} <span class="badge badge-active">this session</span>{{end}}</td>
+      <td>{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
+      <td>{{.ExpiresAt.Format "2006-01-02 15:04"}}</td>
+      <td>
+        {{if not .Current}}
+        <form method="post" action="/settings/sessions/{{.ID}}/revoke" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="confirm" value="revoke">
+          <button type="submit" class="button-small">Revoke</button>
+        </form>
+        {{end}}
+      </td>
+      <td></td>
+    </tr>{{end}}
+  </table>
+  </div>
+  {{else}}<p class="muted">No other active sessions.</p>{{end}}
+  <p class="muted">Revoking the current session signs you out.</p>
+</section>
+{{end}}

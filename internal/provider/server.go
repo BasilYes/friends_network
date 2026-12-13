@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html/template"
 	"net"
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/basilyes/friends_network/internal/provider/admin"
 )
 
 // Server serves only the loopback administration UI and API. The provider has
@@ -17,11 +20,50 @@ type Server struct {
 	lim *rateLimiter
 	mu  sync.Mutex
 	srv []*http.Server
+
+	// pages holds the parsed console templates keyed by page name. Tests may
+	// replace entries to exercise rendering failures.
+	pages map[string]*template.Template
+
+	// claimMu guards claims, the in-memory lighthouse claim jobs. Claim
+	// progress is deliberately never persisted.
+	claimMu sync.Mutex
+	claims  map[string]*claimJob
+
+	// claimFn runs a lighthouse claim; tests stub it.
+	claimFn func(ctx context.Context, network, link string) (*LighthouseRecord, error)
+
+	// linkMu guards inviteLinks, the one-shot invite link presentations. Only
+	// token hashes are persisted; the link itself lives here until first view.
+	linkMu      sync.Mutex
+	inviteLinks map[string]inviteLinkEntry
+
+	// now is the console clock, swappable in tests.
+	now func() time.Time
 }
 
 // NewServer builds a server around a service.
-func NewServer(svc *Service) *Server {
-	return &Server{svc: svc, lim: newRateLimiter()}
+func NewServer(svc *Service) (*Server, error) {
+	pages, err := admin.Pages()
+	if err != nil {
+		return nil, err
+	}
+	return &Server{
+		svc:         svc,
+		lim:         newRateLimiter(),
+		pages:       pages,
+		claims:      map[string]*claimJob{},
+		claimFn:     svc.ClaimLighthouse,
+		inviteLinks: map[string]inviteLinkEntry{},
+		now:         time.Now,
+	}, nil
+}
+
+// AdminHandler builds the wrapped loopback console handler.
+func (s *Server) AdminHandler() http.Handler {
+	mux := http.NewServeMux()
+	s.adminRoutes(mux)
+	return s.secureHeaders(mux)
 }
 
 // Run serves until ctx is cancelled.
@@ -29,9 +71,7 @@ func (s *Server) Run(ctx context.Context) error {
 	s.svc.tunnels.StartAll(ctx)
 	s.svc.startMaintenance(ctx)
 
-	adminMux := http.NewServeMux()
-	s.adminRoutes(adminMux)
-	adminSrv := &http.Server{Handler: adminMux, ReadHeaderTimeout: 10 * time.Second}
+	adminSrv := &http.Server{Handler: s.AdminHandler(), ReadHeaderTimeout: 10 * time.Second}
 	adminLn, err := net.Listen("tcp", s.svc.cfg.AdminAddr)
 	if err != nil {
 		return err

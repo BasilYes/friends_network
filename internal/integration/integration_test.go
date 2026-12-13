@@ -100,7 +100,11 @@ func newStack(t *testing.T) *stack {
 	}
 	t.Cleanup(func() { psvc.Close() })
 	s.providerCtx, s.providerCancel = s.startTracked(func(ctx context.Context) {
-		provider.NewServer(psvc).Run(ctx)
+		if srv, err := provider.NewServer(psvc); err != nil {
+			t.Errorf("provider server: %v", err)
+		} else {
+			srv.Run(ctx)
+		}
 	})
 	// Registered last so LIFO teardown stops and awaits the servers before
 	// the service itself is closed.
@@ -405,7 +409,11 @@ func TestOfflineCacheAndEnrollmentRefusal(t *testing.T) {
 	}
 	// Restart the provider; the same invite can now be used.
 	s.providerCtx, s.providerCancel = s.startTracked(func(ctx context.Context) {
-		provider.NewServer(s.provider).Run(ctx)
+		if srv, err := provider.NewServer(s.provider); err != nil {
+			t.Errorf("provider server: %v", err)
+		} else {
+			srv.Run(ctx)
+		}
 	})
 	waitFor(t, "tunnel online again", func() bool { return stOnline(light.Status()) })
 	// The observation recorded during the offline sync is batched at the

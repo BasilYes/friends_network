@@ -1,90 +1,95 @@
 package provider
 
 import (
-	"encoding/json"
+	"bytes"
 	"fmt"
-	"html/template"
+	"io/fs"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/basilyes/friends_network/internal/auth"
 	"github.com/basilyes/friends_network/internal/ids"
+	"github.com/basilyes/friends_network/internal/provider/admin"
 )
 
 const sessionCookie = "friendsnet_session"
 
-func decodeJSON(s string, v any) error {
-	if s == "" {
-		return nil
-	}
-	return json.Unmarshal([]byte(s), v)
-}
+// Console page names. Each maps to one embedded template file.
+const (
+	pageLogin       = "login"
+	pageOverview    = "overview"
+	pageNetworks    = "networks"
+	pageNetwork     = "network"
+	pageHosts       = "hosts"
+	pageHost        = "host"
+	pageLighthouses = "lighthouses"
+	pageLighthouse  = "lighthouse"
+	pageClaim       = "claim"
+	pageInvites     = "invites"
+	pageInvite      = "invite"
+	pageSettings    = "settings"
+	pageAudit       = "audit"
+	pageNotFound    = "notfound"
+)
 
+// adminRoutes registers the console's route table on mux. The console is the
+// only listener the provider owns, and it binds loopback only.
 func (s *Server) adminRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("/login", s.handleLogin)
-	mux.HandleFunc("/logout", s.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
-		if c, err := r.Cookie(sessionCookie); err == nil {
-			_ = s.svc.store.RevokeSession(r.Context(), c.Value)
+	// Public: sign-in and the self-contained console assets.
+	mux.HandleFunc("GET /login", s.handleLogin)
+	mux.HandleFunc("POST /login", s.handleLogin)
+	mux.HandleFunc("GET /assets/{file}", s.handleAsset)
+
+	// Authenticated console. guard enforces the session plus the origin and
+	// request-token checks on every state-changing route.
+	mux.HandleFunc("POST /logout", s.guard(s.handleLogout))
+	mux.HandleFunc("GET /{$}", s.guard(s.handleOverview))
+	mux.HandleFunc("GET /", s.guard(s.handleNotFound))
+	mux.HandleFunc("GET /networks", s.guard(s.handleNetworks))
+	mux.HandleFunc("POST /networks", s.guard(s.handleNetworkCreate))
+	mux.HandleFunc("GET /networks/{name}", s.guard(s.handleNetworkDetail))
+	mux.HandleFunc("POST /networks/{name}/delete", s.guard(s.handleNetworkDelete))
+	mux.HandleFunc("POST /networks/{name}/ca/rotate", s.guard(s.handleCARotate))
+	mux.HandleFunc("POST /networks/{name}/ca/retire", s.guard(s.handleCARetire))
+	mux.HandleFunc("GET /lighthouses", s.guard(s.handleLighthouses))
+	mux.HandleFunc("POST /lighthouses/claim", s.guard(s.handleLighthouseClaimStart))
+	mux.HandleFunc("GET /lighthouses/claim/{job}", s.guard(s.handleClaimProgress))
+	mux.HandleFunc("GET /lighthouses/{id}", s.guard(s.handleLighthouseDetail))
+	mux.HandleFunc("POST /lighthouses/{id}/revoke", s.guard(s.handleLighthouseRevoke))
+	mux.HandleFunc("GET /hosts", s.guard(s.handleHosts))
+	mux.HandleFunc("GET /hosts/{id}", s.guard(s.handleHostDetail))
+	mux.HandleFunc("POST /hosts/{id}/groups", s.guard(s.handleHostGroups))
+	mux.HandleFunc("POST /hosts/{id}/revoke", s.guard(s.handleHostRevoke))
+	mux.HandleFunc("GET /invites", s.guard(s.handleInvites))
+	mux.HandleFunc("POST /invites", s.guard(s.handleInviteCreate))
+	mux.HandleFunc("GET /invites/{id}", s.guard(s.handleInviteView))
+	mux.HandleFunc("POST /invites/{id}/revoke", s.guard(s.handleInviteRevoke))
+	mux.HandleFunc("GET /settings", s.guard(s.handleSettings))
+	mux.HandleFunc("POST /settings/identity/rotate", s.guard(s.handleIdentityRotate))
+	mux.HandleFunc("POST /settings/sessions/{id}/revoke", s.guard(s.handleSessionRevoke))
+	mux.HandleFunc("GET /audit", s.guard(s.handleAudit))
+}
+
+// guard wraps a console handler with the session requirement and, for
+// state-changing requests, the origin and session-bound token checks.
+func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if !s.checkOrigin(w, r) {
+				return
+			}
+			if !s.checkCSRF(w, r) {
+				return
+			}
 		}
-		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-	}))
-	mux.HandleFunc("/", s.requireAdmin(s.handleDashboard))
-	mux.HandleFunc("/networks", s.requireAdmin(s.handleNetworks))
-	mux.HandleFunc("/networks/delete", s.requireAdmin(s.handleNetworkDelete))
-	mux.HandleFunc("/invites", s.requireAdmin(s.handleInvites))
-	mux.HandleFunc("/invites/revoke", s.requireAdmin(s.handleInviteRevoke))
-	mux.HandleFunc("/hosts/revoke", s.requireAdmin(s.handleHostRevoke))
-	mux.HandleFunc("/hosts/groups", s.requireAdmin(s.handleHostGroups))
-	mux.HandleFunc("/cas/rotate", s.requireAdmin(s.handleCARotate))
-	mux.HandleFunc("/cas/retire", s.requireAdmin(s.handleCARetire))
-	mux.HandleFunc("/lighthouses/revoke", s.requireAdmin(s.handleLighthouseRevoke))
-	mux.HandleFunc("/audit", s.requireAdmin(s.handleAudit))
+		next(w, r)
+	})
 }
 
-func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet {
-		render(w, 200, loginPage, map[string]any{})
-		return
-	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", 405)
-		return
-	}
-	ip := r.RemoteAddr
-	if h, _, err := splitHostPort(r.RemoteAddr); err == nil {
-		ip = h
-	}
-	if !s.lim.allow("login:"+ip, 10, time.Minute) {
-		http.Error(w, "too many login attempts", http.StatusTooManyRequests)
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad form", 400)
-		return
-	}
-	password := r.Form.Get("password")
-	code := r.Form.Get("totp")
-	rec := s.svc.provider
-	ok := auth.VerifyPassword(rec.AdminPasswordHash, password) && auth.ValidateTOTP(rec.AdminTOTPSecret, code, time.Now())
-	if !ok {
-		_ = s.svc.store.Audit(r.Context(), "admin", "admin.login", s.svc.provider.ID, map[string]any{"result": "denied", "ip": ip})
-		render(w, 401, loginPage, map[string]any{"Error": "invalid password or code"})
-		return
-	}
-	id := ids.New("sess")
-	now := time.Now()
-	if err := s.svc.store.CreateSession(r.Context(), Session{ID: id, ProviderID: rec.ID, CreatedAt: now, ExpiresAt: now.Add(12 * time.Hour)}); err != nil {
-		http.Error(w, err.Error(), 500)
-		return
-	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	_ = s.svc.store.Audit(r.Context(), "admin", "admin.login", rec.ID, map[string]any{"result": "ok", "ip": ip})
-	http.Redirect(w, r, "/", http.StatusSeeOther)
-}
-
+// requireAdmin redirects requests without a live admin session to sign-in.
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(sessionCookie)
@@ -100,191 +105,183 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-type dashboardData struct {
-	Networks    []Network
-	Lighthouses []LighthouseRecord
-	Hosts       []hostView
-	Invites     []Invite
-	Error       string
-	Message     string
-	InviteURL   string
+// pageBase carries the fields every layout render needs.
+type pageBase struct {
+	Title        string
+	ProviderName string
+	Fingerprint  string
+	CSRF         string
+	Message      string
+	Error        string
+	Nav          bool
+	// Refresh, when non-zero, adds a meta refresh of that many seconds.
+	Refresh int
 }
 
-type hostView struct {
-	Host
-	Warning bool
-	GroupsS string
+// basePage assembles the shared layout fields: the session-bound request
+// token and the message=/error= flash query contract.
+func (s *Server) basePage(r *http.Request, title string, nav bool) pageBase {
+	b := pageBase{
+		Title:        title,
+		ProviderName: s.svc.Provider().Name,
+		Fingerprint:  s.svc.Provider().ControlPlaneFingerprint,
+		Message:      r.URL.Query().Get("message"),
+		Error:        r.URL.Query().Get("error"),
+		Nav:          nav,
+	}
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		b.CSRF = s.csrfToken(c.Value)
+	}
+	return b
 }
 
-func (s *Server) dashboardData(r *http.Request) (*dashboardData, error) {
-	ctx := r.Context()
-	networks, err := s.svc.store.ListNetworks(ctx)
-	if err != nil {
-		return nil, err
-	}
-	lhs, err := s.svc.store.ListLighthouses(ctx, "")
-	if err != nil {
-		return nil, err
-	}
-	hosts, err := s.svc.store.ListHosts(ctx, "")
-	if err != nil {
-		return nil, err
-	}
-	var hv []hostView
-	for _, h := range hosts {
-		hv = append(hv, hostView{Host: h, Warning: s.svc.ExpiryWarning(h.CertNotAfter), GroupsS: strings.Join(h.Groups, ",")})
-	}
-	d := &dashboardData{Networks: networks, Lighthouses: lhs, Hosts: hv}
-	d.Message = r.URL.Query().Get("message")
-	d.Error = r.URL.Query().Get("error")
-	d.InviteURL = r.URL.Query().Get("invite")
-	return d, nil
+// loginData renders the sign-in page.
+type loginData struct {
+	pageBase
 }
 
-func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
+// notFoundData renders the shared not-found page.
+type notFoundData struct {
+	pageBase
+	ErrorText string
+	Path      string
+}
+
+// renderPage writes a console page. Rendering is buffered so a template
+// failure answers 500 without a partially written page.
+func (s *Server) renderPage(w http.ResponseWriter, status int, page string, data any) {
+	t, ok := s.pages[page]
+	if !ok {
+		http.Error(w, "unknown console page", http.StatusInternalServerError)
+		return
+	}
+	var buf bytes.Buffer
+	if err := t.Execute(&buf, data); err != nil {
+		http.Error(w, "template rendering failed", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(buf.Bytes())
+}
+
+// renderNotFound answers with the shared not-found page.
+func (s *Server) renderNotFound(w http.ResponseWriter, r *http.Request, msg string) {
+	data := notFoundData{pageBase: s.basePage(r, "Not found", true), ErrorText: msg, Path: r.URL.Path}
+	s.renderPage(w, http.StatusNotFound, pageNotFound, data)
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		s.renderPage(w, http.StatusOK, pageLogin, loginData{pageBase: s.basePage(r, "Sign in", false)})
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	// No session exists yet, so the request-token check cannot apply. The
+	// origin check still rejects cross-site posts, and sign-in is rate
+	// limited.
+	if !s.checkOrigin(w, r) {
+		return
+	}
+	ip := r.RemoteAddr
+	if h, _, err := splitHostPort(r.RemoteAddr); err == nil {
+		ip = h
+	}
+	if !s.lim.allow("login:"+ip, 10, time.Minute) {
+		http.Error(w, "too many login attempts", http.StatusTooManyRequests)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	password := r.Form.Get("password")
+	code := r.Form.Get("totp")
+	rec := s.svc.provider
+	ok := auth.VerifyPassword(rec.AdminPasswordHash, password) && auth.ValidateTOTP(rec.AdminTOTPSecret, code, time.Now())
+	if !ok {
+		_ = s.svc.store.Audit(r.Context(), "admin", "admin.login", s.svc.provider.ID, map[string]any{"result": "denied", "ip": ip})
+		d := loginData{pageBase: s.basePage(r, "Sign in", false)}
+		d.Error = "invalid password or code"
+		s.renderPage(w, http.StatusUnauthorized, pageLogin, d)
+		return
+	}
+	id := ids.New("sess")
+	now := time.Now()
+	if err := s.svc.store.CreateSession(r.Context(), Session{ID: id, ProviderID: rec.ID, CreatedAt: now, ExpiresAt: now.Add(12 * time.Hour)}); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	_ = s.svc.store.Audit(r.Context(), "admin", "admin.login", rec.ID, map[string]any{"result": "ok", "ip": ip})
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		_ = s.svc.store.RevokeSession(r.Context(), c.Value)
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+// handleNotFound answers unknown console paths with the shared page.
+func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
+	s.renderNotFound(w, r, "There is no console page at this address.")
+}
+
+// handleAsset serves the console's embedded static files. The console must
+// render without internet access, so every asset is served from here.
+func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("file")
+	var contentType string
+	switch name {
+	case "admin.css":
+		contentType = "text/css; charset=utf-8"
+	case "admin.js":
+		contentType = "text/javascript; charset=utf-8"
+	default:
 		http.NotFound(w, r)
 		return
 	}
-	d, err := s.dashboardData(r)
+	b, err := fs.ReadFile(admin.FS(), name)
 	if err != nil {
-		http.Error(w, err.Error(), 500)
+		http.NotFound(w, r)
 		return
 	}
-	render(w, 200, dashboardPage, d)
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(b)
 }
 
-func (s *Server) handleNetworks(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
-		return
-	}
-	r.ParseForm()
-	name := r.Form.Get("name")
-	groups := splitCSV(r.Form.Get("groups"))
-	_, err := s.svc.CreateNetwork(r.Context(), name, groups)
-	if err != nil {
-		redirectMsg(w, r, "", err.Error())
-		return
-	}
-	redirectMsg(w, r, "network created", "")
-}
-
-func (s *Server) handleNetworkDelete(w http.ResponseWriter, r *http.Request) {
-	r.ParseForm()
-	id := r.Form.Get("id")
-	if err := s.svc.store.DeleteNetwork(r.Context(), id); err != nil {
-		redirectMsg(w, r, "", err.Error())
-		return
-	}
-	_ = s.svc.store.Audit(r.Context(), "admin", "network.delete", id, nil)
-	redirectMsg(w, r, "network deleted", "")
-}
-
-func (s *Server) handleInvites(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet {
-		net := r.URL.Query().Get("network")
-		invs, err := s.svc.ListInvites(r.Context(), net)
-		if err != nil {
-			redirectMsg(w, r, "", err.Error())
-			return
-		}
-		render(w, 200, invitesPage, map[string]any{"Invites": invs, "Network": net})
-		return
-	}
-	r.ParseForm()
-	net := r.Form.Get("network")
-	days := parseIntDefault(r.Form.Get("days"), 7)
-	res, err := s.svc.CreateInvite(r.Context(), net, time.Duration(days)*24*time.Hour, r.Form.Get("name"), splitCSV(r.Form.Get("groups")), nil)
-	if err != nil {
-		redirectMsg(w, r, "", err.Error())
-		return
-	}
-	redirectInvite(w, r, res.URL)
-}
-
-func (s *Server) handleInviteRevoke(w http.ResponseWriter, r *http.Request) {
-	r.ParseForm()
-	if err := s.svc.RevokeInvite(r.Context(), r.Form.Get("id")); err != nil {
-		redirectMsg(w, r, "", err.Error())
-		return
-	}
-	redirectMsg(w, r, "invite revoked", "")
-}
-
-func (s *Server) handleHostRevoke(w http.ResponseWriter, r *http.Request) {
-	r.ParseForm()
-	if err := s.svc.RevokeHost(r.Context(), r.Form.Get("id")); err != nil {
-		redirectMsg(w, r, "", err.Error())
-		return
-	}
-	redirectMsg(w, r, "host revoked", "")
-}
-
-func (s *Server) handleHostGroups(w http.ResponseWriter, r *http.Request) {
-	r.ParseForm()
-	if _, err := s.svc.SetHostGroups(r.Context(), r.Form.Get("id"), splitCSV(r.Form.Get("groups"))); err != nil {
-		redirectMsg(w, r, "", err.Error())
-		return
-	}
-	redirectMsg(w, r, "groups updated and certificate reissued", "")
-}
-
-func (s *Server) handleCARotate(w http.ResponseWriter, r *http.Request) {
-	r.ParseForm()
-	if _, err := s.svc.RotateCA(r.Context(), r.Form.Get("network")); err != nil {
-		redirectMsg(w, r, "", err.Error())
-		return
-	}
-	redirectMsg(w, r, "CA rotated; trust bundle now contains both CAs", "")
-}
-
-func (s *Server) handleCARetire(w http.ResponseWriter, r *http.Request) {
-	r.ParseForm()
-	if err := s.svc.RetireCA(r.Context(), r.Form.Get("network")); err != nil {
-		redirectMsg(w, r, "", err.Error())
-		return
-	}
-	redirectMsg(w, r, "predecessor CA retired", "")
-}
-
-func (s *Server) handleLighthouseRevoke(w http.ResponseWriter, r *http.Request) {
-	r.ParseForm()
-	if err := s.svc.RemoveLighthouse(r.Context(), r.Form.Get("id")); err != nil {
-		redirectMsg(w, r, "", err.Error())
-		return
-	}
-	redirectMsg(w, r, "lighthouse revoked", "")
-}
-
-func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
-	entries, err := s.svc.store.ListAudit(r.Context(), 200)
-	if err != nil {
-		http.Error(w, err.Error(), 500)
-		return
-	}
-	render(w, 200, auditPage, map[string]any{"Entries": entries})
-}
-
-func redirectMsg(w http.ResponseWriter, r *http.Request, msg, errMsg string) {
-	q := ""
-	if msg != "" {
-		q = "?message=" + template.URLQueryEscaper(msg)
+// redirectFlash sends a 303 to path carrying the message=/error= flash
+// query parameters, preserving the console's existing flash contract.
+func redirectFlash(w http.ResponseWriter, r *http.Request, path, message, errMsg string) {
+	q := url.Values{}
+	if message != "" {
+		q.Set("message", message)
 	}
 	if errMsg != "" {
-		sep := "?"
-		if q != "" {
-			sep = "&"
-		}
-		q += sep + "error=" + template.URLQueryEscaper(errMsg)
+		q.Set("error", errMsg)
 	}
-	http.Redirect(w, r, "/"+q, http.StatusSeeOther)
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	http.Redirect(w, r, path, http.StatusSeeOther)
 }
 
-func redirectInvite(w http.ResponseWriter, r *http.Request, link string) {
-	q := "?invite=" + template.URLQueryEscaper(link)
-	http.Redirect(w, r, "/"+q, http.StatusSeeOther)
+// formString returns a trimmed form value. The guard has already parsed
+// state-changing request bodies.
+func formString(r *http.Request, key string) string {
+	return strings.TrimSpace(r.Form.Get(key))
 }
+
+// confirmed reports whether a confirmation form carried its expected hidden
+// value. Unconfirmed destructive requests must not mutate state.
+func confirmed(r *http.Request) bool { return r.Form.Get("confirm") == "revoke" }
 
 func splitCSV(s string) []string {
 	var out []string
@@ -312,57 +309,3 @@ func splitHostPort(s string) (string, string, error) {
 	}
 	return s[:i], s[i+1:], nil
 }
-
-func render(w http.ResponseWriter, status int, t *template.Template, data any) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(status)
-	_ = t.Execute(w, data)
-}
-
-var loginPage = template.Must(template.New("login").Parse(`<!doctype html>
-<html><head><title>friendsnet login</title><style>body{font-family:system-ui;max-width:28rem;margin:4rem auto}label{display:block;margin:1rem 0 .25rem}input{width:100%;padding:.5rem}button{margin-top:1rem;padding:.5rem 1rem}</style></head>
-<body><h1>friendsnet provider</h1>{{if .Error}}<p style="color:#b00">{{.Error}}</p>{{end}}
-<form method="post"><label>Password</label><input type="password" name="password" autofocus><label>TOTP code</label><input name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}"><button type="submit">Sign in</button></form></body></html>`))
-
-var dashboardPage = template.Must(template.New("dashboard").Parse(`<!doctype html>
-<html><head><title>friendsnet provider</title><style>body{font-family:system-ui;margin:2rem}table{border-collapse:collapse;margin:1rem 0}td,th{border:1px solid #ccc;padding:.35rem .6rem;text-align:left}code{background:#eee;padding:.1rem .25rem}form.inline{display:inline}section{margin:2rem 0}</style></head>
-<body><h1>friendsnet provider</h1>
-{{if .Message}}<p style="color:#070">{{.Message}}</p>{{end}}{{if .Error}}<p style="color:#b00">{{.Error}}</p>{{end}}
-{{if .InviteURL}}<p>Invite link: <code style="word-break:break-all">{{.InviteURL}}</code></p>{{end}}
-<p><a href="/audit">Audit log</a> · <a href="/logout">Sign out</a></p>
-<section><h2>Networks</h2><table><tr><th>Name</th><th>IPv6</th><th>IPv4</th><th>Groups</th><th>Revision</th><th></th></tr>
-{{range .Networks}}<tr><td>{{.Name}}</td><td>{{.PrefixV6}}</td><td>{{.PrefixV4}}</td><td>{{range .Groups}}{{.}} {{end}}</td><td>{{.Revision}}</td>
-<td><form class="inline" method="post" action="/networks/delete"><input type="hidden" name="id" value="{{.ID}}"><button>Delete</button></form>
-<form class="inline" method="post" action="/cas/rotate"><input type="hidden" name="network" value="{{.Name}}"><button>Rotate CA</button></form>
-<form class="inline" method="post" action="/cas/retire"><input type="hidden" name="network" value="{{.Name}}"><button>Retire old CA</button></form></td></tr>{{end}}
-</table>
-<form method="post" action="/networks"><input name="name" placeholder="network name" required> <input name="groups" placeholder="groups (comma separated)"> <button>Create network</button></form>
-</section>
-<section><h2>Invites</h2>
-<form method="post" action="/invites"><input name="network" placeholder="network" required> <input name="name" placeholder="proposed host name"> <input name="groups" placeholder="groups"> <input name="days" value="7" size="3"> <button>Create invite</button></form>
-<p><a href="/invites?network=">View invites</a></p></section>
-<section><h2>Hosts</h2><table><tr><th>Name</th><th>Network</th><th>Groups</th><th>Addresses</th><th>Expiry</th><th>Last seen</th><th>Status</th><th></th></tr>
-{{range .Hosts}}<tr><td>{{.Name}}</td><td>{{.NetworkID}}</td><td>{{.GroupsS}}</td><td>{{range .Addresses}}{{.}} {{end}}</td>
-<td>{{.CertNotAfter.Format "2006-01-02"}}{{if .Warning}} ⚠{{end}}</td><td>{{.LastSeen.Format "2006-01-02 15:04"}}</td>
-<td>{{if .RevokedAt}}revoked{{else}}active{{end}}</td>
-<td><form class="inline" method="post" action="/hosts/revoke"><input type="hidden" name="id" value="{{.ID}}"><button>Revoke</button></form>
-<form class="inline" method="post" action="/hosts/groups"><input type="hidden" name="id" value="{{.ID}}"><input name="groups" value="{{.GroupsS}}" size="10"><button>Set groups</button></form></td></tr>{{end}}
-</table></section>
-<section><h2>Lighthouses</h2><table><tr><th>ID</th><th>Network</th><th>Transfer endpoint</th><th>Underlay</th><th>Status</th><th></th></tr>
-{{range .Lighthouses}}<tr><td>{{.ID}}</td><td>{{.NetworkID}}</td><td>{{.TransferAddress}}</td><td>{{.UnderlayAddress}}</td><td>{{.Status}}</td>
-<td><form class="inline" method="post" action="/lighthouses/revoke"><input type="hidden" name="id" value="{{.ID}}"><button>Revoke</button></form></td></tr>{{end}}
-</table></section>
-</body></html>`))
-
-var invitesPage = template.Must(template.New("invites").Parse(`<!doctype html>
-<html><head><title>invites</title><style>body{font-family:system-ui;margin:2rem}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:.35rem .6rem}</style></head>
-<body><h1>Invites for {{.Network}}</h1><table><tr><th>ID</th><th>Expires</th><th>Used</th><th>Revoked</th><th></th></tr>
-{{range .Invites}}<tr><td>{{.ID}}</td><td>{{.ExpiresAt.Format "2006-01-02 15:04"}}</td><td>{{if .UsedAt}}yes{{else}}no{{end}}</td><td>{{if .RevokedAt}}yes{{else}}no{{end}}</td>
-<td><form method="post" action="/invites/revoke"><input type="hidden" name="id" value="{{.ID}}"><button>Revoke</button></form></td></tr>{{end}}</table>
-<p><a href="/">Back</a></p></body></html>`))
-
-var auditPage = template.Must(template.New("audit").Parse(`<!doctype html>
-<html><head><title>audit</title><style>body{font-family:system-ui;margin:2rem}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:.35rem .6rem}</style></head>
-<body><h1>Audit log</h1><table><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr>
-{{range .Entries}}<tr><td>{{.At.Format "2006-01-02 15:04:05"}}</td><td>{{.Actor}}</td><td>{{.Action}}</td><td>{{.Target}}</td><td>{{.Details}}</td></tr>{{end}}</table>
-<p><a href="/">Back</a></p></body></html>`))

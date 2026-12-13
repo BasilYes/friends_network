@@ -1,0 +1,31 @@
+{{define "content"}}
+<section class="card">
+  <h1>Hosts</h1>
+  <form method="get" action="/hosts" class="filter">
+    <label for="network">Network</label>
+    <select id="network" name="network">
+      <option value="">All networks</option>
+      {{range .Networks}}<option value="{{.Name}}"{{if eq .Name $.Filter}} selected{{end}}>{{.Name}}</option>{{end}}
+    </select>
+    <button type="submit">Filter</button>
+  </form>
+  {{if .Hosts}}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Name</th><th>Network</th><th>Addresses</th><th>Groups</th><th>Status</th><th>Cert expiry</th><th>Last seen</th><th>Applied revision</th><th></th></tr>
+    {{range .Hosts}}<tr>
+      <td><a href="/hosts/{{.HostID}}">{{.Name}}</a></td>
+      <td>{{.NetworkName}}</td>
+      <td>{{join .OverlayIPs ", "}}</td>
+      <td>{{join .Groups ", "}}</td>
+      <td><span class="badge badge-{{.Status}}">{{.Status}}</span></td>
+      <td>{{.CertNotAfter.Format "2006-01-02"}}{{if .Expiring}} <span class="badge badge-expiring">expiring</span>{{end}}</td>
+      <td>{{.LastSeen.Format "2006-01-02 15:04"}}</td>
+      <td>{{.AppliedRevision}}</td>
+      <td><a class="button button-small" href="/hosts/{{.HostID}}">Open</a></td>
+    </tr>{{end}}
+  </table>
+  </div>
+  {{else}}<p class="muted">No hosts{{if .Filter}} in network {{.Filter}}{{end}}.</p>{{end}}
+</section>
+{{end}}

@@ -324,7 +324,11 @@ func cmdServe(args []string) error {
 	fmt.Printf("control-plane fingerprint %s\n", svc.Provider().ControlPlaneFingerprint)
 	fmt.Printf("admin  http://%s (loopback only)\n", svc.Config().AdminAddr)
 	fmt.Println("no device listener; hosts use lighthouse transfer endpoints")
-	return provider.NewServer(svc).Run(context.Background())
+	srv, err := provider.NewServer(svc)
+	if err != nil {
+		return err
+	}
+	return srv.Run(context.Background())
 }
 
 func cmdNetwork(args []string) error {

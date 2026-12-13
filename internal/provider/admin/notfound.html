@@ -1,0 +1,8 @@
+{{define "content"}}
+<section class="card card-narrow">
+  <h1>Not found</h1>
+  <p class="flash flash-err" role="alert">{{.ErrorText}}</p>
+  <p class="muted">The page you asked for does not exist{{if .Path}}, or its object is gone: <code>{{.Path}}</code>{{end}}.</p>
+  <p><a class="button" href="/">Back to overview</a></p>
+</section>
+{{end}}
