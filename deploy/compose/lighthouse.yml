@@ -23,15 +23,18 @@ services:
       FNL_PUBLIC_HOST: ${FNL_PUBLIC_HOST:?set FNL_PUBLIC_HOST in lighthouse.env}
       FNL_NAME: ${FNL_NAME:-lighthouse}
       FNL_CLAIM_PORT: ${FNL_CLAIM_PORT:-9443}
-      FNL_TRANSFER_PORT: ${FNL_TRANSFER_PORT:-20000}
-      FNL_UDP_PORT: ${FNL_UDP_PORT:-4242}
+      FNL_TRANSFER_PORT_START: ${FNL_TRANSFER_PORT_START:-20000}
+      FNL_TRANSFER_PORT_END: ${FNL_TRANSFER_PORT_END:-20100}
+      FNL_UDP_PORT_START: ${FNL_UDP_PORT_START:-6001}
+      FNL_UDP_PORT_END: ${FNL_UDP_PORT_END:-6016}
       FNL_AUTO_INIT: ${FNL_AUTO_INIT:-1}
     ports:
-      # Host and container numbers are identical: the transfer address and the
-      # Nebula underlay are derived from the configured ports.
+      # Host and container numbers are identical: transfer endpoints and Nebula
+      # underlays are derived from the configured ports. One transfer port and
+      # one UDP port are allocated per provider/network binding.
       - "${FNL_CLAIM_PORT:-9443}:${FNL_CLAIM_PORT:-9443}/tcp"
-      - "${FNL_TRANSFER_PORT:-20000}:${FNL_TRANSFER_PORT:-20000}/tcp"
-      - "${FNL_UDP_PORT:-4242}:${FNL_UDP_PORT:-4242}/udp"
+      - "${FNL_TRANSFER_PORT_START:-20000}-${FNL_TRANSFER_PORT_END:-20100}:${FNL_TRANSFER_PORT_START:-20000}-${FNL_TRANSFER_PORT_END:-20100}/tcp"
+      - "${FNL_UDP_PORT_START:-6001}-${FNL_UDP_PORT_END:-6016}:${FNL_UDP_PORT_START:-6001}-${FNL_UDP_PORT_END:-6016}/udp"
     volumes:
       - lighthouse-state:/var/lib/friendsnet/lighthouse
     tmpfs:

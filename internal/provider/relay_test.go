@@ -89,7 +89,7 @@ func (r *relayInvite) sealedAcceptance(t *testing.T, mutate func(*apiv1.InviteAc
 
 // runRelay drives handleInviteRelay over a fresh relay connection and returns
 // the provider's single reply.
-func runRelay(t *testing.T, svc *Service, lighthouseID string, hdr apiv1.InviteRelayHeader, blob []byte) apiv1.EnrollmentReply {
+func runRelay(t *testing.T, svc *Service, lh LighthouseRecord, hdr apiv1.InviteRelayHeader, blob []byte) apiv1.EnrollmentReply {
 	t.Helper()
 	conn := newRelayConn()
 	writeDone := make(chan struct{})
@@ -101,7 +101,7 @@ func runRelay(t *testing.T, svc *Service, lighthouseID string, hdr apiv1.InviteR
 	handlerDone := make(chan struct{})
 	go func() {
 		defer close(handlerDone)
-		svc.handleInviteRelay(context.Background(), conn, lighthouseID)
+		svc.handleInviteRelay(context.Background(), conn, lh)
 	}()
 	var reply apiv1.EnrollmentReply
 	if err := hostwire.ReadJSON(conn, &reply); err != nil {
@@ -344,7 +344,7 @@ func TestInviteRelayRejections(t *testing.T) {
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			hdr, lhID, blob := tt.run(t)
-			reply := runRelay(t, svc, lhID, hdr, blob)
+			reply := runRelay(t, svc, LighthouseRecord{ID: lhID, InstanceID: lhID}, hdr, blob)
 			if reply.Error == nil {
 				t.Fatalf("expected a relay rejection, got %+v", reply)
 			}
@@ -393,7 +393,7 @@ func TestInviteRelayEndToEnd(t *testing.T) {
 	hdr := env.header()
 	hdr.DeviceKey = devKey
 
-	reply := runRelay(t, svc, env.inv.LighthouseID, hdr, blob)
+	reply := runRelay(t, svc, LighthouseRecord{ID: env.inv.LighthouseID, InstanceID: env.inv.LighthouseID}, hdr, blob)
 	if reply.Error != nil {
 		t.Fatalf("relay enrollment failed: %s: %s", reply.Error.Code, reply.Error.Message)
 	}
@@ -431,5 +431,54 @@ func TestInviteRelayEndToEnd(t *testing.T) {
 	}
 	if used.UsedAt == nil {
 		t.Fatal("relay enrollment did not consume the invite")
+	}
+}
+
+func TestInviteRelayDistinguishesRegistrationAndInstance(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	n, err := svc.CreateNetwork(ctx, "family", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The invite's foreign key points at the provider-local registration.
+	nebPub, _, _ := pki.GenerateNebulaKey()
+	_, devPriv, _ := ed25519.GenerateKey(rand.Reader)
+	devKey := base64.StdEncoding.EncodeToString(devPriv.Public().(ed25519.PublicKey))
+	env := newRelayInvite(t, svc, n, time.Now().Add(time.Hour), "lh_local")
+	hdr := env.header()
+	hdr.LighthouseID = "lh_instance"
+	hdr.DeviceKey = devKey
+	lh := LighthouseRecord{ID: "lh_local", InstanceID: "lh_instance"}
+	blob := env.sealedAcceptance(t, func(a *apiv1.InviteAcceptance) {
+		a.DevicePublicKey = devKey
+		a.NebulaPublicKey = pki.NebulaPublicPEM(nebPub)
+	})
+	reply := runRelay(t, svc, lh, hdr, blob)
+	if reply.Error != nil {
+		t.Fatalf("matching registration and instance rejected: %+v", reply.Error)
+	}
+
+	// A header naming another instance is refused.
+	bad := hdr
+	bad.InviteHash = ids.HashToken("other")
+	bad.LighthouseID = "lh_other"
+	bad.NetworkID = n.ID
+	// Use a fresh invite because the first one was consumed.
+	env2 := newRelayInvite(t, svc, n, time.Now().Add(time.Hour), "lh_local")
+	bad.InviteHash = ids.HashToken(env2.token)
+	reply = runRelay(t, svc, lh, bad, env2.sealedAcceptance(t, nil))
+	if reply.Error == nil || reply.Error.Code != apiv1.CodeForbidden {
+		t.Fatalf("mismatched instance accepted: %+v", reply)
+	}
+
+	// An invite designated to another local registration is refused even when
+	// the instance ID matches.
+	env3 := newRelayInvite(t, svc, n, time.Now().Add(time.Hour), "lh_other_local")
+	hdr3 := env3.header()
+	hdr3.LighthouseID = "lh_instance"
+	reply = runRelay(t, svc, lh, hdr3, env3.sealedAcceptance(t, nil))
+	if reply.Error == nil || reply.Error.Code != apiv1.CodeForbidden || !strings.Contains(reply.Error.Message, "different network or lighthouse") {
+		t.Fatalf("mismatched registration accepted: %+v", reply)
 	}
 }

@@ -125,7 +125,7 @@ func TestMaintenanceStopsOnContextCancel(t *testing.T) {
 
 func TestReportObservationsDeliveredToProviderTunnel(t *testing.T) {
 	i, _ := cacheInstance(t)
-	if err := i.recordObservation("dev1", "host1", 7, time.Now()); err != nil {
+	if err := i.recordObservation(testBindingID, "dev1", "host1", 7, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	// The lighthouse side of a provider tunnel: the mux writes toward the
@@ -146,10 +146,10 @@ func TestReportObservationsDeliveredToProviderTunnel(t *testing.T) {
 	if i.tunnels == nil {
 		i.tunnels = map[string]*activeTunnel{}
 	}
-	i.tunnels[i.state.Provider.ProviderID] = at
+	i.tunnels[testBindingID] = at
 	i.mu.Unlock()
 
-	go i.reportObservations(context.Background())
+	go i.reportObservationsForBinding(context.Background(), testBindingID)
 
 	_ = peerIn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	f, err := tunnel.ReadFrame(peerIn)

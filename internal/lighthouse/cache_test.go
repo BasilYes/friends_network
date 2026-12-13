@@ -13,6 +13,8 @@ import (
 	"github.com/basilyes/friends_network/internal/pki"
 )
 
+const testBindingID = "bind_test"
+
 func cacheInstance(t *testing.T) (*Instance, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -20,12 +22,12 @@ func cacheInstance(t *testing.T) (*Instance, string) {
 	if err := cfg.Save(Layout(dir).ConfigPath); err != nil {
 		t.Fatal(err)
 	}
+	b := &ProviderBinding{ID: testBindingID, ProviderID: "pr", NetworkID: "nw", Cache: &Cache{}}
+	b.ensureCache()
 	i := &Instance{paths: Paths{StatePath: Layout(dir).StatePath}, state: &State{
 		InstanceID: "lh_test",
-		Provider:   &ProviderBinding{ProviderID: "pr", NetworkID: "nw"},
-		Cache:      &Cache{},
+		Bindings:   []*ProviderBinding{b},
 	}}
-	i.state.Cache.ensure()
 	if err := SaveState(i.paths.StatePath, i.state); err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +35,11 @@ func cacheInstance(t *testing.T) (*Instance, string) {
 }
 
 func entry(device string, revision int64, ciphertext string) apiv1.HostEntry {
-	env := apiv1.StateEnvelope{ProviderID: "pr", NetworkID: "nw", HostID: "host", DeviceKey: device,
+	return entryFor("pr", "nw", device, revision, ciphertext)
+}
+
+func entryFor(provider, network, device string, revision int64, ciphertext string) apiv1.HostEntry {
+	env := apiv1.StateEnvelope{ProviderID: provider, NetworkID: network, HostID: "host", DeviceKey: device,
 		Revision: revision, StateID: pki.StateID(ciphertext), EphemeralPublicKey: "e", Nonce: "n",
 		Ciphertext: ciphertext, Signature: "s"}
 	return apiv1.HostEntry{DeviceKey: device, HostID: "host", Revision: revision, StateID: env.StateID,
@@ -42,50 +48,50 @@ func entry(device string, revision int64, ciphertext string) apiv1.HostEntry {
 
 func TestCacheUpdateOrderingAndConflicts(t *testing.T) {
 	i, dir := cacheInstance(t)
-	if err := i.applyUpdate(&apiv1.CacheUpdate{Revision: 3, Mode: apiv1.CacheModeSnapshot,
+	if err := i.applyUpdate(testBindingID, &apiv1.CacheUpdate{Revision: 3, Mode: apiv1.CacheModeSnapshot,
 		HostsPut: []apiv1.HostEntry{entry("d1", 3, "ct1")}}); err != nil {
 		t.Fatal(err)
 	}
-	if e, ok := i.lookupState("d1"); !ok || e.Revision != 3 {
+	if e, ok := i.lookupState(testBindingID, "d1"); !ok || e.Revision != 3 {
 		t.Fatal("entry not stored")
 	}
 	// Older revision is ignored.
-	if err := i.applyUpdate(&apiv1.CacheUpdate{Revision: 2, Mode: apiv1.CacheModeDelta,
+	if err := i.applyUpdate(testBindingID, &apiv1.CacheUpdate{Revision: 2, Mode: apiv1.CacheModeDelta,
 		HostsPut: []apiv1.HostEntry{entry("d1", 2, "old")}}); err != nil {
 		t.Fatal(err)
 	}
-	if e, _ := i.lookupState("d1"); e.Revision != 3 {
+	if e, _ := i.lookupState(testBindingID, "d1"); e.Revision != 3 {
 		t.Fatal("older update replaced an entry")
 	}
 	// Equal revision with a different state ID rejects the whole update.
-	err := i.applyUpdate(&apiv1.CacheUpdate{Revision: 3, Mode: apiv1.CacheModeDelta,
+	err := i.applyUpdate(testBindingID, &apiv1.CacheUpdate{Revision: 3, Mode: apiv1.CacheModeDelta,
 		HostsPut: []apiv1.HostEntry{entry("d1", 3, "different")}})
 	if err == nil {
 		t.Fatal("conflicting equal revision accepted")
 	}
-	if e, _ := i.lookupState("d1"); e.Envelope.Ciphertext != "ct1" {
+	if e, _ := i.lookupState(testBindingID, "d1"); e.Envelope.Ciphertext != "ct1" {
 		t.Fatal("conflict changed the cache")
 	}
 	// Malformed entry leaves the previous cache intact.
 	bad := entry("d2", 4, "ct2")
 	bad.Envelope.StateID = "wrong"
-	if err := i.applyUpdate(&apiv1.CacheUpdate{Revision: 4, Mode: apiv1.CacheModeDelta,
+	if err := i.applyUpdate(testBindingID, &apiv1.CacheUpdate{Revision: 4, Mode: apiv1.CacheModeDelta,
 		HostsPut: []apiv1.HostEntry{bad}}); err == nil {
 		t.Fatal("malformed entry accepted")
 	}
-	if _, ok := i.lookupState("d2"); ok {
+	if _, ok := i.lookupState(testBindingID, "d2"); ok {
 		t.Fatal("malformed entry was stored")
 	}
 	// Deletion removes the entry.
-	if err := i.applyUpdate(&apiv1.CacheUpdate{Revision: 4, Mode: apiv1.CacheModeDelta,
+	if err := i.applyUpdate(testBindingID, &apiv1.CacheUpdate{Revision: 4, Mode: apiv1.CacheModeDelta,
 		HostsDelete: []string{"d1"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := i.lookupState("d1"); ok {
+	if _, ok := i.lookupState(testBindingID, "d1"); ok {
 		t.Fatal("deleted entry still present")
 	}
 	// Persisted cache survives a restart.
-	if err := i.applyUpdate(&apiv1.CacheUpdate{Revision: 5, Mode: apiv1.CacheModeDelta,
+	if err := i.applyUpdate(testBindingID, &apiv1.CacheUpdate{Revision: 5, Mode: apiv1.CacheModeDelta,
 		HostsPut:   []apiv1.HostEntry{entry("d3", 5, "ct3")},
 		InvitesPut: []apiv1.InviteRecord{{TokenHash: "hash", ExpiresAt: time.Now().Add(time.Hour)}}}); err != nil {
 		t.Fatal(err)
@@ -94,10 +100,10 @@ func TestCacheUpdateOrderingAndConflicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := restarted.lookupState("d3"); !ok {
+	if _, ok := restarted.lookupState(testBindingID, "d3"); !ok {
 		t.Fatal("cache did not survive restart")
 	}
-	if _, ok := restarted.lookupInvite("hash", time.Now()); !ok {
+	if _, ok := restarted.lookupInvite(testBindingID, "hash", time.Now()); !ok {
 		t.Fatal("invite did not survive restart")
 	}
 }
@@ -106,23 +112,55 @@ func TestCacheRejectsWrongBinding(t *testing.T) {
 	i, _ := cacheInstance(t)
 	bad := entry("d", 1, "ct")
 	bad.Envelope.ProviderID = "other"
-	if err := i.applyUpdate(&apiv1.CacheUpdate{Revision: 1, Mode: apiv1.CacheModeDelta,
+	if err := i.applyUpdate(testBindingID, &apiv1.CacheUpdate{Revision: 1, Mode: apiv1.CacheModeDelta,
 		HostsPut: []apiv1.HostEntry{bad}}); err == nil {
 		t.Fatal("entry for another provider accepted")
 	}
-	if _, ok := i.lookupState("d"); ok {
+	if _, ok := i.lookupState(testBindingID, "d"); ok {
 		t.Fatal("misbound entry stored")
+	}
+}
+
+func TestBindingsDoNotShareEntries(t *testing.T) {
+	i, _ := cacheInstance(t)
+	second := &ProviderBinding{ID: "bind_two", ProviderID: "pr2", NetworkID: "nw2"}
+	second.ensureCache()
+	i.mu.Lock()
+	i.state.Bindings = append(i.state.Bindings, second)
+	i.mu.Unlock()
+
+	if err := i.applyUpdate(testBindingID, &apiv1.CacheUpdate{Revision: 3, Mode: apiv1.CacheModeDelta,
+		HostsPut: []apiv1.HostEntry{entry("same-device", 3, "first")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := i.applyUpdate("bind_two", &apiv1.CacheUpdate{Revision: 9, Mode: apiv1.CacheModeDelta,
+		HostsPut: []apiv1.HostEntry{entryFor("pr2", "nw2", "same-device", 9, "second")}}); err != nil {
+		t.Fatal(err)
+	}
+	e1, ok := i.lookupState(testBindingID, "same-device")
+	if !ok || e1.Envelope.Ciphertext != "first" {
+		t.Fatalf("first binding sees %+v", e1)
+	}
+	e2, ok := i.lookupState("bind_two", "same-device")
+	if !ok || e2.Envelope.Ciphertext != "second" {
+		t.Fatalf("second binding sees %+v", e2)
+	}
+	if got := i.State().Bindings[0].Cache.Revision; got != 3 {
+		t.Fatalf("first binding revision = %d", got)
+	}
+	if got := i.State().Bindings[1].Cache.Revision; got != 9 {
+		t.Fatalf("second binding revision = %d", got)
 	}
 }
 
 func TestRecordObservationPersists(t *testing.T) {
 	i, dir := cacheInstance(t)
 	now := time.Now()
-	if err := i.recordObservation("dev1", "host1", 7, now); err != nil {
+	if err := i.recordObservation(testBindingID, "dev1", "host1", 7, now); err != nil {
 		t.Fatal(err)
 	}
 
-	obs := i.pendingObservations()
+	obs := i.pendingObservations(testBindingID)
 	if len(obs) != 1 || obs[0].DeviceKey != "dev1" || obs[0].HostID != "host1" || obs[0].Revision != 7 {
 		t.Fatalf("%+v", obs)
 	}
@@ -134,33 +172,35 @@ func TestRecordObservationPersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(st.Cache.Observations) != 1 {
-		t.Fatalf("observation not persisted: %+v", st.Cache.Observations)
+	if len(st.Bindings[0].Cache.Observations) != 1 {
+		t.Fatalf("observation not persisted: %+v", st.Bindings[0].Cache.Observations)
 	}
 
 	// The latest observation per device wins.
-	if err := i.recordObservation("dev1", "host1", 9, now.Add(time.Minute)); err != nil {
+	if err := i.recordObservation(testBindingID, "dev1", "host1", 9, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	obs = i.pendingObservations()
+	obs = i.pendingObservations(testBindingID)
 	if len(obs) != 1 || obs[0].Revision != 9 {
 		t.Fatalf("%+v", obs)
 	}
 }
 
 func TestRecordObservationInitializesMissingCache(t *testing.T) {
-	i := &Instance{paths: Layout(t.TempDir()), state: &State{InstanceID: "lh"}}
-	if err := i.recordObservation("d", "h", 1, time.Now()); err != nil {
+	b := &ProviderBinding{ID: testBindingID, ProviderID: "pr", NetworkID: "nw"}
+	i := &Instance{paths: Layout(t.TempDir()), state: &State{InstanceID: "lh", Bindings: []*ProviderBinding{b}}}
+	if err := i.recordObservation(testBindingID, "d", "h", 1, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if i.state.Cache == nil || len(i.state.Cache.Observations) != 1 {
-		t.Fatalf("cache not initialized on demand: %+v", i.state.Cache)
+	if b.Cache == nil || len(b.Cache.Observations) != 1 {
+		t.Fatalf("cache not initialized on demand: %+v", b.Cache)
 	}
 }
 
 func TestPendingObservationsWithoutCache(t *testing.T) {
-	i := &Instance{paths: Layout(t.TempDir()), state: &State{}}
-	if obs := i.pendingObservations(); obs != nil {
+	b := &ProviderBinding{ID: testBindingID}
+	i := &Instance{paths: Layout(t.TempDir()), state: &State{Bindings: []*ProviderBinding{b}}}
+	if obs := i.pendingObservations(testBindingID); obs != nil {
 		t.Fatalf("%+v", obs)
 	}
 }
@@ -168,60 +208,59 @@ func TestPendingObservationsWithoutCache(t *testing.T) {
 func TestSweepExpiredInvites(t *testing.T) {
 	i, dir := cacheInstance(t)
 	i.mu.Lock()
-	i.state.Cache.Invites["live"] = CacheInvite{TokenHash: "live", ExpiresAt: time.Now().Add(time.Hour)}
-	i.state.Cache.Invites["stale"] = CacheInvite{TokenHash: "stale", ExpiresAt: time.Now().Add(-time.Minute)}
+	i.state.Bindings[0].Cache.Invites["live"] = CacheInvite{TokenHash: "live", ExpiresAt: time.Now().Add(time.Hour)}
+	i.state.Bindings[0].Cache.Invites["stale"] = CacheInvite{TokenHash: "stale", ExpiresAt: time.Now().Add(-time.Minute)}
 	i.mu.Unlock()
 
 	// The expired invite is refused even before the sweep runs.
-	if _, ok := i.lookupInvite("stale", time.Now()); ok {
+	if _, ok := i.lookupInvite(testBindingID, "stale", time.Now()); ok {
 		t.Fatal("expired invite served")
 	}
 
 	i.sweepExpiredInvites(time.Now())
-	if _, ok := i.lookupInvite("live", time.Now()); !ok {
+	if _, ok := i.lookupInvite(testBindingID, "live", time.Now()); !ok {
 		t.Fatal("live invite swept")
 	}
-	if _, ok := i.lookupInvite("stale", time.Now()); ok {
+	if _, ok := i.lookupInvite(testBindingID, "stale", time.Now()); ok {
 		t.Fatal("expired invite survived the sweep")
 	}
 	st, err := LoadState(Layout(dir).StatePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(st.Cache.Invites) != 1 {
-		t.Fatalf("sweep not persisted: %+v", st.Cache.Invites)
+	if len(st.Bindings[0].Cache.Invites) != 1 {
+		t.Fatalf("sweep not persisted: %+v", st.Bindings[0].Cache.Invites)
 	}
 
 	// A missing cache is a no-op.
-	i2 := &Instance{paths: Layout(t.TempDir()), state: &State{}}
+	i2 := &Instance{paths: Layout(t.TempDir()), state: &State{Bindings: []*ProviderBinding{{ID: testBindingID}}}}
 	i2.sweepExpiredInvites(time.Now())
 }
 
 func TestApplyUpdateEdgeCases(t *testing.T) {
 	t.Run("invite with a past expiry is skipped", func(t *testing.T) {
 		i, _ := cacheInstance(t)
-		err := i.applyUpdate(&apiv1.CacheUpdate{Revision: 1, Mode: apiv1.CacheModeDelta,
+		err := i.applyUpdate(testBindingID, &apiv1.CacheUpdate{Revision: 1, Mode: apiv1.CacheModeDelta,
 			InvitesPut: []apiv1.InviteRecord{{TokenHash: "late", ExpiresAt: time.Now().Add(-time.Hour)}}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := i.lookupInvite("late", time.Now()); ok {
+		if _, ok := i.lookupInvite(testBindingID, "late", time.Now()); ok {
 			t.Fatal("expired invite was published")
 		}
 	})
 
 	t.Run("unknown mode", func(t *testing.T) {
 		i, _ := cacheInstance(t)
-		err := i.applyUpdate(&apiv1.CacheUpdate{Revision: 1, Mode: "monthly"})
+		err := i.applyUpdate(testBindingID, &apiv1.CacheUpdate{Revision: 1, Mode: "monthly"})
 		if err == nil || !strings.Contains(err.Error(), "unknown cache update mode") {
 			t.Fatalf("%v", err)
 		}
 	})
 
 	t.Run("missing binding", func(t *testing.T) {
-		i := &Instance{paths: Layout(t.TempDir()), state: &State{Cache: &Cache{}}}
-		i.state.Cache.ensure()
-		err := i.applyUpdate(&apiv1.CacheUpdate{Revision: 1, Mode: apiv1.CacheModeDelta})
+		i := &Instance{paths: Layout(t.TempDir()), state: &State{}}
+		err := i.applyUpdate(testBindingID, &apiv1.CacheUpdate{Revision: 1, Mode: apiv1.CacheModeDelta})
 		if err == nil || !strings.Contains(err.Error(), "no provider binding") {
 			t.Fatalf("%v", err)
 		}
@@ -229,7 +268,7 @@ func TestApplyUpdateEdgeCases(t *testing.T) {
 
 	t.Run("empty invite hash rejected", func(t *testing.T) {
 		i, _ := cacheInstance(t)
-		err := i.applyUpdate(&apiv1.CacheUpdate{Revision: 1, Mode: apiv1.CacheModeDelta,
+		err := i.applyUpdate(testBindingID, &apiv1.CacheUpdate{Revision: 1, Mode: apiv1.CacheModeDelta,
 			InvitesPut: []apiv1.InviteRecord{{TokenHash: "", ExpiresAt: time.Now().Add(time.Hour)}}})
 		if err == nil || !strings.Contains(err.Error(), "empty invite hash") {
 			t.Fatalf("%v", err)
@@ -238,18 +277,18 @@ func TestApplyUpdateEdgeCases(t *testing.T) {
 
 	t.Run("snapshot resets entries and invites", func(t *testing.T) {
 		i, _ := cacheInstance(t)
-		if err := i.applyUpdate(&apiv1.CacheUpdate{Revision: 1, Mode: apiv1.CacheModeDelta,
+		if err := i.applyUpdate(testBindingID, &apiv1.CacheUpdate{Revision: 1, Mode: apiv1.CacheModeDelta,
 			HostsPut:   []apiv1.HostEntry{entry("d1", 1, "ct1")},
 			InvitesPut: []apiv1.InviteRecord{{TokenHash: "h1", ExpiresAt: time.Now().Add(time.Hour)}}}); err != nil {
 			t.Fatal(err)
 		}
-		if err := i.applyUpdate(&apiv1.CacheUpdate{Revision: 2, Mode: apiv1.CacheModeSnapshot}); err != nil {
+		if err := i.applyUpdate(testBindingID, &apiv1.CacheUpdate{Revision: 2, Mode: apiv1.CacheModeSnapshot}); err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := i.lookupState("d1"); ok {
+		if _, ok := i.lookupState(testBindingID, "d1"); ok {
 			t.Fatal("snapshot kept an old entry")
 		}
-		if _, ok := i.lookupInvite("h1", time.Now()); ok {
+		if _, ok := i.lookupInvite(testBindingID, "h1", time.Now()); ok {
 			t.Fatal("snapshot kept an old invite")
 		}
 	})
@@ -262,20 +301,19 @@ func TestApplyUpdateEdgeCases(t *testing.T) {
 		if err := os.WriteFile(blocked, []byte("occupied"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		i := &Instance{paths: Layout(dir), state: &State{
-			Provider: &ProviderBinding{ProviderID: "pr", NetworkID: "nw"}, Cache: &Cache{},
-		}}
-		i.state.Cache.ensure()
+		b := &ProviderBinding{ID: testBindingID, ProviderID: "pr", NetworkID: "nw", Cache: &Cache{}}
+		b.ensureCache()
+		i := &Instance{paths: Layout(dir), state: &State{Bindings: []*ProviderBinding{b}}}
 		i.paths.StatePath = filepath.Join(blocked, "state.json")
-		err := i.applyUpdate(&apiv1.CacheUpdate{Revision: 1, Mode: apiv1.CacheModeDelta,
+		err := i.applyUpdate(testBindingID, &apiv1.CacheUpdate{Revision: 1, Mode: apiv1.CacheModeDelta,
 			HostsPut: []apiv1.HostEntry{entry("d9", 1, "ct9")}})
 		if err == nil {
 			t.Fatal("update applied despite the save failure")
 		}
-		if _, ok := i.lookupState("d9"); ok {
+		if _, ok := i.lookupState(testBindingID, "d9"); ok {
 			t.Fatal("cache changed despite the rollback")
 		}
-		if i.state.Cache.Revision != 0 {
+		if b.Cache.Revision != 0 {
 			t.Fatal("revision advanced despite the rollback")
 		}
 	})
@@ -297,7 +335,7 @@ func TestCacheConcurrentUpdatesAndReads(t *testing.T) {
 				rev := int64(w*1000 + n + 1)
 				up := &apiv1.CacheUpdate{Revision: rev, Mode: apiv1.CacheModeDelta,
 					HostsPut: []apiv1.HostEntry{entry(fmt.Sprintf("dev-%d", w), rev, fmt.Sprintf("ct-%d-%d", w, n))}}
-				if err := i.applyUpdate(up); err != nil {
+				if err := i.applyUpdate(testBindingID, up); err != nil {
 					errCh <- fmt.Errorf("update: %w", err)
 					return
 				}
@@ -307,7 +345,7 @@ func TestCacheConcurrentUpdatesAndReads(t *testing.T) {
 		go func(w int) {
 			defer wg.Done()
 			for n := 0; n < rounds; n++ {
-				if err := i.recordObservation(fmt.Sprintf("obs-%d", w), "host", int64(n), time.Now()); err != nil {
+				if err := i.recordObservation(testBindingID, fmt.Sprintf("obs-%d", w), "host", int64(n), time.Now()); err != nil {
 					errCh <- fmt.Errorf("observe: %w", err)
 					return
 				}
@@ -319,9 +357,9 @@ func TestCacheConcurrentUpdatesAndReads(t *testing.T) {
 			for n := 0; n < rounds; n++ {
 				st := i.State() // a copy taken under the lock
 				_ = st.InstanceID
-				i.lookupState("dev-1")
-				i.lookupInvite("none", time.Now())
-				i.pendingObservations()
+				i.lookupState(testBindingID, "dev-1")
+				i.lookupInvite(testBindingID, "none", time.Now())
+				i.pendingObservations(testBindingID)
 			}
 		}()
 	}
@@ -332,10 +370,10 @@ func TestCacheConcurrentUpdatesAndReads(t *testing.T) {
 	}
 	// The cache is still consistent after the storm: every observed device
 	// reported exactly once and at least one entry survived.
-	if obs := i.pendingObservations(); len(obs) != workers {
+	if obs := i.pendingObservations(testBindingID); len(obs) != workers {
 		t.Fatalf("observations: %+v", obs)
 	}
-	if len(i.State().Cache.Entries) == 0 {
+	if len(i.State().Bindings[0].Cache.Entries) == 0 {
 		t.Fatal("no entries survived the concurrent updates")
 	}
 }

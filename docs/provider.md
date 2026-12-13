@@ -170,15 +170,42 @@ fnd lighthouse revoke --id lh_...
 ```
 
 The claim command connects outbound, verifies the lighthouse's TLS pin, submits
-the one-time code, waits for operator confirmation, signs the lighthouse's
-Nebula certificate, and provisions it over the tunnel. A provider can register
-multiple lighthouses; all advertised endpoints appear in state for sync
-failover, while each invite carries exactly one designated endpoint.
+the one-time code, signs the lighthouse's Nebula certificate, and provisions it
+over the tunnel. A valid claim completes without operator confirmation unless the
+lighthouse has `claim_require_approval` enabled, in which case the provider waits
+for the operator's decision and records the binding only after approval.
 
-An existing provider directory from the old device-API model must re-claim its
-lighthouses and reissue invites so that registration IDs match the lighthouse
-instance IDs used in host preambles. Agents must rejoin because cached state is
-verified with the provider signing key stored in the invite.
+Each registration stores two identifiers:
+
+- a provider-local **registration ID** (`lh_...`) used by `fnd lighthouse`
+  commands, invite foreign keys, and tunnel management;
+- the lighthouse's stable **instance ID**, used on the wire in transfer
+  endpoints, host state, and host-authentication audiences.
+
+`fnd lighthouse claim` prints both, and `fnd lighthouse ls` shows the local ID
+with `instance=...`. `fnd lighthouse status --id` returns both fields. Revoke by
+the local registration ID; the provider then signals only that binding.
+
+A provider can register multiple lighthouses, and it can register the same
+lighthouse instance for two of its networks. Each registration has its own local
+ID, transfer endpoint, underlay, UDP port, certificate, and outbound tunnel. On
+each tunnel the provider names the network, so the lighthouse routes it to the
+matching binding. Duplicate registration of one lighthouse instance for one
+network is refused.
+
+All advertised endpoints appear in state for sync failover, while each invite
+carries exactly one designated endpoint. Host preambles continue to use the
+lighthouse instance ID, so existing agents and invites remain valid after the
+provider upgrades.
+
+### Rollback caveat
+
+The provider migration adds `lighthouses.instance_id`, backfills it from `id`, and
+enforces one registration per `(network_id, instance_id)`. New claims store a
+local ID distinct from the instance ID. An older provider binary would advertise
+the local ID as the wire audience and cannot safely read such registrations, so
+roll back only together with the pre-upgrade provider database backup. Restore a
+backup; do not run old and new provider binaries against the same database.
 
 ## Audit and versioning
 

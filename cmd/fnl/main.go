@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -63,8 +64,6 @@ func run(args []string) error {
 		return cmdClaim(rest)
 	case "revoke":
 		return cmdRevoke(rest)
-	case "claim-code":
-		return cmdClaimCode(rest)
 	case "help", "-h", "--help":
 		usage()
 		return nil
@@ -80,19 +79,22 @@ func usage() {
 Usage:
   fnl version
   fnl init --public-host HOST [--dir DIR] [--name NAME] [--claim-port N]
-           [--transfer-start N] [--transfer-end N] [--udp-port N]
+           [--transfer-start N] [--transfer-end N]
+           [--udp-port-start N] [--udp-port-end N]
            [--nebula-mode auto|child|systemd] [--yes] [--service|--no-service]
   fnl serve [--dir DIR] [--nebula-mode auto|child|systemd]
   fnl status [--json]
   fnl health [--dir DIR]
+  fnl claim code [--ttl 1h]
   fnl claim ls
   fnl claim accept ID
   fnl claim reject ID
-  fnl revoke
-  fnl claim-code
+  fnl revoke [--id ID | --network NAME | --all]
 
 The lighthouse directory defaults to $FNL_DIR or
 $XDG_DATA_HOME/friendsnet/lighthouse (normally ~/.local/share/friendsnet/lighthouse).
+Initialization creates the lighthouse identity only; mint a single-use claim URL
+with "fnl claim code" when you are ready to invite a provider.
 On a terminal, "fnl init" prompts for the setup values and installs a systemd
 user service that supervises Nebula as a child; --yes disables prompting and
 --no-service skips the service.
@@ -118,7 +120,9 @@ func runInit(args []string, in io.Reader, out, errOut io.Writer) error {
 	claimPort := fs.Int("claim-port", 9443, "")
 	start := fs.Int("transfer-start", 20000, "")
 	end := fs.Int("transfer-end", 20100, "")
-	udp := fs.Int("udp-port", 4242, "")
+	udpStart := fs.Int("udp-port-start", 6001, "")
+	udpEnd := fs.Int("udp-port-end", 6016, "")
+	udpLegacy := fs.Int("udp-port", 0, "deprecated single-port alias")
 	nebulaMode := fs.String("nebula-mode", "", "auto, child, or systemd")
 	yes := fs.Bool("yes", false, "use flags and defaults without prompting")
 	service := fs.Bool("service", false, "install and start a systemd user service")
@@ -131,6 +135,31 @@ func runInit(args []string, in io.Reader, out, errOut io.Writer) error {
 	}
 	if !lighthouse.ValidNebulaMode(*nebulaMode) {
 		return fmt.Errorf("invalid --nebula-mode %q (want auto, child, or systemd)", *nebulaMode)
+	}
+	explicit := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	if *udpLegacy != 0 {
+		if explicit["udp-port-start"] || explicit["udp-port-end"] {
+			return fmt.Errorf("--udp-port cannot be combined with --udp-port-start/--udp-port-end")
+		}
+		*udpStart, *udpEnd = *udpLegacy, *udpLegacy
+	}
+	// Setting only one end of the range collapses it to that single port
+	// instead of failing against the other flag's default.
+	if explicit["udp-port-start"] && !explicit["udp-port-end"] {
+		*udpEnd = *udpStart
+	}
+	if explicit["udp-port-end"] && !explicit["udp-port-start"] {
+		*udpStart = *udpEnd
+	}
+	if *udpStart == 0 {
+		*udpStart = *udpEnd
+	}
+	if *udpEnd == 0 {
+		*udpEnd = *udpStart
+	}
+	if *udpStart <= 0 || *udpEnd > 65535 || *udpStart > *udpEnd {
+		return fmt.Errorf("invalid UDP port range %d-%d", *udpStart, *udpEnd)
 	}
 
 	interactive := !*yes && isTerminal(in, out)
@@ -153,8 +182,13 @@ func runInit(args []string, in io.Reader, out, errOut io.Writer) error {
 		if *end, err = p.Int("Transfer port range end", *end); err != nil {
 			return err
 		}
-		if *udp, err = p.Int("Nebula UDP port", *udp); err != nil {
-			return err
+		if *udpLegacy == 0 {
+			if *udpStart, err = p.Int("Nebula UDP port range start", *udpStart); err != nil {
+				return err
+			}
+			if *udpEnd, err = p.Int("Nebula UDP port range end", *udpEnd); err != nil {
+				return err
+			}
 		}
 		if !*service && !*noService {
 			if installService, err = p.Confirm("Install and start a systemd user service", true); err != nil {
@@ -169,7 +203,7 @@ func runInit(args []string, in io.Reader, out, errOut io.Writer) error {
 	if installService {
 		*nebulaMode = lighthouse.NebulaModeChild
 	}
-	if err := validateUnprivilegedPorts(installService, *claimPort, *start, *end, *udp); err != nil {
+	if err := validateUnprivilegedPorts(installService, *claimPort, *start, *end, *udpStart, *udpEnd); err != nil {
 		return err
 	}
 
@@ -192,15 +226,16 @@ func runInit(args []string, in io.Reader, out, errOut io.Writer) error {
 	}
 	res, err := lighthouse.Init(lighthouse.InitOptions{Dir: absDir, Name: *name, PublicHost: *publicHost,
 		ClaimAddr: claimAddress, AdminAddr: *adminAddr, ClaimPort: *claimPort,
-		TransferPortStart: *start, TransferPortEnd: *end, UDPPort: *udp, NebulaMode: *nebulaMode})
+		TransferPortStart: *start, TransferPortEnd: *end, UDPPortStart: *udpStart, UDPPortEnd: *udpEnd, NebulaMode: *nebulaMode})
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Lighthouse initialized at %s\n", res.Dir)
 	fmt.Fprintf(out, "Instance ID: %s\n", res.InstanceID)
 	fmt.Fprintf(out, "TLS pin:     %s\n", res.TLSPin)
-	fmt.Fprintf(out, "\nClaim URL (single use, expires in 1 hour):\n%s\n", res.ClaimURL)
-	fmt.Fprintln(out, "\nShare this URL with the provider administrator over a trusted channel.")
+	fmt.Fprintf(out, "Nebula UDP:  %d-%d\n", *udpStart, *udpEnd)
+	fmt.Fprintln(out, "\nNo claim URL was generated. Mint one when you are ready to invite a provider:")
+	fmt.Fprintln(out, "  fnl claim code")
 
 	if installService {
 		if err := installLighthouseService(context.Background(), absDir, *name, unitName, out); err != nil {
@@ -209,11 +244,9 @@ func runInit(args []string, in io.Reader, out, errOut io.Writer) error {
 	}
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Next steps:")
-	fmt.Fprintln(out, "  1. On the provider:  fnd lighthouse claim --network <network> <claim-url>")
-	fmt.Fprintln(out, "  2. Approve it here:  fnl claim ls && fnl claim accept <claim-id>")
-	if !installService {
-		fmt.Fprintf(out, "  3. Start serving:    fnl serve --dir %s\n", absDir)
-	}
+	fmt.Fprintln(out, "  1. Start serving:    fnl serve --dir "+absDir)
+	fmt.Fprintln(out, "  2. Mint a claim URL: fnl claim code")
+	fmt.Fprintln(out, "  3. On the provider:  fnd lighthouse claim --network <network> <claim-url>")
 	return nil
 }
 
@@ -306,8 +339,12 @@ func cmdServe(args []string) error {
 	fmt.Printf("lighthouse %s\n", st.InstanceID)
 	fmt.Printf("claim/tunnel listener on %s\n", inst.Config().ClaimAddr)
 	fmt.Printf("admin http://%s\n", inst.Config().AdminAddr)
-	if st.Provider != nil {
-		fmt.Printf("provider %s (%s) transfer port %d\n", st.Provider.ProviderName, st.Provider.ProviderID, st.Provider.TransferPort)
+	if len(st.Bindings) == 0 {
+		fmt.Println("no provider bound; run `fnl claim code` to mint a claim URL")
+	}
+	for _, b := range st.Bindings {
+		fmt.Printf("binding %s: provider %s (%s) network %s transfer port %d udp port %d\n",
+			b.ID, b.ProviderName, b.ProviderID, b.NetworkName, b.TransferPort, b.UDPPort)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
@@ -383,13 +420,22 @@ func cmdStatus(args []string) error {
 		return nil
 	}
 	fmt.Printf("instance: %s (%s)\n", st.InstanceID, st.Name)
-	fmt.Printf("public host: %s  udp: %d\n", st.PublicHost, st.UDPPort)
-	if st.Provider == nil {
-		fmt.Printf("provider: none; claim ready: %v (expires %s)\n", st.ClaimReady, st.ClaimExpiry.Format(time.RFC3339))
+	fmt.Printf("public host: %s  udp range: %d-%d\n", st.PublicHost, st.UDPPortStart, st.UDPPortEnd)
+	if !st.ClaimReady {
+		fmt.Printf("claim code: none active\n")
 	} else {
-		fmt.Printf("provider: %s (%s) network %s\n", st.Provider.ProviderName, st.Provider.ProviderID, st.Provider.NetworkName)
-		fmt.Printf("transfer endpoint: %s  tunnel online: %v\n", st.Provider.TransferAddress, st.TunnelOnline)
-		fmt.Printf("provisioned: %v  last provision: %s\n", st.Provisioned, st.LastProvision.Format(time.RFC3339))
+		fmt.Printf("claim code: ready (expires %s)\n", st.ClaimExpiry.Format(time.RFC3339))
+	}
+	if st.ClaimRequireApproval {
+		fmt.Printf("claim approval: required\n")
+	}
+	if len(st.Bindings) == 0 {
+		fmt.Println("bindings: none; run `fnl claim code` to mint a claim URL")
+	}
+	for _, b := range st.Bindings {
+		fmt.Printf("binding: %s provider=%s (%s) network=%s (%s)\n", b.ID, b.ProviderName, b.ProviderID, b.NetworkName, b.NetworkID)
+		fmt.Printf("  transfer: %s  udp: %d  tunnel online: %v\n", b.TransferAddress, b.UDPPort, b.TunnelOnline)
+		fmt.Printf("  provisioned: %v  last provision: %s\n", b.Provisioned, b.LastProvision.Format(time.RFC3339))
 	}
 	for _, p := range st.PendingClaims {
 		fmt.Printf("pending claim: %s provider=%s (%s) fp=%s\n", p.ID, p.ProviderName, p.ProviderID, p.ControlPlaneFingerprint)
@@ -425,15 +471,40 @@ func cmdHealth(args []string) error {
 
 func cmdClaim(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: fnl claim ls|accept|reject")
+		return fmt.Errorf("usage: fnl claim code|ls|accept|reject")
 	}
-	fs := flag.NewFlagSet("claim", flag.ContinueOnError)
-	dir := fs.String("dir", defaultDir(), "")
-	if err := fs.Parse(args[1:]); err != nil {
-		return err
-	}
-	switch args[0] {
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "code":
+		fs := flag.NewFlagSet("claim code", flag.ContinueOnError)
+		dir := fs.String("dir", defaultDir(), "")
+		ttl := fs.String("ttl", "1h", "claim URL lifetime")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return fmt.Errorf("usage: fnl claim code [--ttl 1h]")
+		}
+		d, err := time.ParseDuration(*ttl)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("invalid --ttl %q", *ttl)
+		}
+		out, err := adminPost(*dir, "/claim-code?ttl="+url.QueryEscape(d.String()))
+		if err != nil {
+			return err
+		}
+		fmt.Println(out["claim_url"])
+		if exp := out["expires_at"]; exp != "" {
+			fmt.Printf("expires: %s\n", exp)
+		}
+		return nil
 	case "ls":
+		fs := flag.NewFlagSet("claim ls", flag.ContinueOnError)
+		dir := fs.String("dir", defaultDir(), "")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
 		var pending []lighthouse.PendingClaim
 		if err := adminGet(*dir, "/claims", &pending); err != nil {
 			return err
@@ -447,44 +518,48 @@ func cmdClaim(args []string) error {
 		}
 		return nil
 	case "accept", "reject":
-		if fs.NArg() != 1 {
-			return fmt.Errorf("usage: fnl claim %s ID", args[0])
+		fs := flag.NewFlagSet("claim "+sub, flag.ContinueOnError)
+		dir := fs.String("dir", defaultDir(), "")
+		if err := fs.Parse(rest); err != nil {
+			return err
 		}
-		out, err := adminPost(*dir, "/claims/"+args[0]+"?id="+fs.Arg(0))
+		if fs.NArg() != 1 {
+			return fmt.Errorf("usage: fnl claim %s ID", sub)
+		}
+		out, err := adminPost(*dir, "/claims/"+sub+"?id="+url.QueryEscape(fs.Arg(0)))
 		if err != nil {
 			return err
 		}
 		fmt.Println(out["status"])
 		return nil
 	default:
-		return fmt.Errorf("unknown claim subcommand %q", args[0])
+		return fmt.Errorf("unknown claim subcommand %q", sub)
 	}
 }
 
 func cmdRevoke(args []string) error {
 	fs := flag.NewFlagSet("revoke", flag.ContinueOnError)
 	dir := fs.String("dir", defaultDir(), "")
+	id := fs.String("id", "", "binding ID")
+	network := fs.String("network", "", "network name")
+	all := fs.Bool("all", false, "revoke every binding")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	out, err := adminPost(*dir, "/revoke")
+	q := url.Values{}
+	if *id != "" {
+		q.Set("id", *id)
+	}
+	if *network != "" {
+		q.Set("network", *network)
+	}
+	if *all {
+		q.Set("all", "1")
+	}
+	out, err := adminPost(*dir, "/revoke?"+q.Encode())
 	if err != nil {
 		return err
 	}
-	fmt.Printf("provider revoked; transfer port closed\nnew claim URL: %s\n", out["claim_url"])
-	return nil
-}
-
-func cmdClaimCode(args []string) error {
-	fs := flag.NewFlagSet("claim-code", flag.ContinueOnError)
-	dir := fs.String("dir", defaultDir(), "")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	out, err := adminPost(*dir, "/claim-code")
-	if err != nil {
-		return err
-	}
-	fmt.Println(out["claim_url"])
+	fmt.Println(out["status"])
 	return nil
 }

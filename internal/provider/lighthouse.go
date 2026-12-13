@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -252,19 +253,18 @@ func (tm *TunnelManager) session(ctx context.Context, pt *providerTunnel) error 
 	if lh.TunnelAddress == "" {
 		return fmt.Errorf("lighthouse %s has no tunnel address", lh.ID)
 	}
-	sess, err := dialProviderTunnel(ctx, lh.TunnelAddress, lh.TLSPin, tm.svc.cp.TLSCert)
+	sess, err := dialProviderTunnel(ctx, lh.TunnelAddress, lh.TLSPin, tm.svc.cp.TLSCert, lh.NetworkID)
 	if err != nil {
 		return err
 	}
 	defer sess.Close()
 
-	lighthouseID := lh.ID
 	mux := tunnel.NewMux(sess.writer, nil, func(id uint64) (io.ReadWriteCloser, error) {
 		conn := newRelayConn()
-		go tm.svc.handleInviteRelay(ctx, conn, lighthouseID)
+		go tm.svc.handleInviteRelay(ctx, conn, lh)
 		return conn, nil
 	}, func(payload []byte) ([]byte, error) {
-		return tm.svc.handleTunnelControl(ctx, payload)
+		return tm.svc.handleTunnelControl(ctx, lh.NetworkID, payload)
 	})
 	done := make(chan error, 1)
 	go func() { done <- mux.Run(sess.reader) }()
@@ -375,7 +375,7 @@ func (s *providerTunnelSession) Close() {
 	}
 }
 
-func dialProviderTunnel(ctx context.Context, addr, pin string, cert tls.Certificate) (*providerTunnelSession, error) {
+func dialProviderTunnel(ctx context.Context, addr, pin string, cert tls.Certificate, networkID string) (*providerTunnelSession, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -398,12 +398,14 @@ func dialProviderTunnel(ctx context.Context, addr, pin string, cert tls.Certific
 			return tlsConn, nil
 		},
 	}
+	target := "https://" + addr + "/tunnel"
 	pr, pw := io.Pipe()
-	req, err := http.NewRequestWithContext(ctx, http.MethodConnect, "https://"+addr+"/tunnel", pr)
+	req, err := http.NewRequestWithContext(ctx, http.MethodConnect, target, pr)
 	if err != nil {
 		tlsConn.Close()
 		return nil, err
 	}
+	req.Header.Set(apiv1.HeaderTunnelNetwork, networkID)
 	req.Host = addr
 	req.Header.Set("Content-Type", "application/octet-stream")
 	resp, err := tr.RoundTrip(req)
@@ -501,12 +503,15 @@ func (s *Service) ClaimLighthouse(ctx context.Context, networkName, link string)
 	if err != nil {
 		return nil, err
 	}
-	id := cr.LighthouseID
-	if id == "" {
-		id = newID("lh")
+	id := newID("lh")
+	instanceID := cr.LighthouseID
+	if instanceID == "" {
+		// Older lighthouses omit the instance ID; the local registration key is
+		// then the only available wire identity.
+		instanceID = id
 	}
 	rec := LighthouseRecord{
-		ID: id, NetworkID: n.ID, ProviderID: s.provider.ID,
+		ID: id, InstanceID: instanceID, NetworkID: n.ID, ProviderID: s.provider.ID,
 		IdentityPubKey: cr.LighthouseIdentityKey, TLSPin: cu.PIN, TunnelAddress: addr,
 		UnderlayAddress: cr.Underlay, UDPPort: cr.UDPPort,
 		NebulaPubKey: cr.LighthouseNebulaKey, CertPEM: hc.CertPEM, NebulaIP: firstIP(addrStrings(addrs)), NebulaIPs: addrStrings(addrs),
@@ -517,7 +522,27 @@ func (s *Service) ClaimLighthouse(ctx context.Context, networkName, link string)
 	if _, portStr, err := net.SplitHostPort(cr.TransferEndpoint.Address); err == nil {
 		fmt.Sscanf(portStr, "%d", &rec.TransferPort)
 	}
+	// The lighthouse accepted a fresh binding. If the provider already stores a
+	// registration for this instance and network, undo the new binding instead of
+	// leaving an orphan behind.
+	revokeFresh := func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = s.revokeLighthouseRemote(cctx, &rec)
+	}
+	if existing, lerr := s.store.ListLighthouses(ctx, n.ID); lerr == nil {
+		for _, e := range existing {
+			if e.InstanceID == instanceID {
+				revokeFresh()
+				return nil, fmt.Errorf("lighthouse %s is already registered for network %q", instanceID, networkName)
+			}
+		}
+	}
 	if err := s.store.CreateLighthouse(ctx, rec); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			revokeFresh()
+			return nil, fmt.Errorf("lighthouse %s is already registered for network %q", instanceID, networkName)
+		}
 		return nil, err
 	}
 	_, _ = s.store.BumpRevision(ctx, n.ID)
@@ -570,7 +595,7 @@ func (s *Service) revokeLighthouseRemote(ctx context.Context, lh *LighthouseReco
 	if lh.TunnelAddress == "" {
 		return fmt.Errorf("lighthouse has no tunnel address")
 	}
-	sess, err := dialProviderTunnel(ctx, lh.TunnelAddress, lh.TLSPin, s.cp.TLSCert)
+	sess, err := dialProviderTunnel(ctx, lh.TunnelAddress, lh.TLSPin, s.cp.TLSCert, lh.NetworkID)
 	if err != nil {
 		return err
 	}
@@ -615,7 +640,7 @@ func (s *Service) lighthouseConfig(ctx context.Context, lh *LighthouseRecord) (*
 	}
 	var static []apiv1.Lighthouse
 	for _, l := range lhs {
-		static = append(static, apiv1.Lighthouse{ID: l.ID, OverlayIPs: l.OverlayIPs(), Underlay: l.UnderlayAddress,
+		static = append(static, apiv1.Lighthouse{ID: l.InstanceID, OverlayIPs: l.OverlayIPs(), Underlay: l.UnderlayAddress,
 			Groups: l.Groups, TransferPort: l.TransferPort})
 	}
 	return &apiv1.LighthouseConfig{

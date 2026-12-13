@@ -1,7 +1,7 @@
 #!/bin/sh
 # Container entrypoint: initialize the lighthouse once on an empty state volume,
-# print the single-use claim URL, then serve. Any explicit arguments are handed
-# to exec unchanged.
+# log how to mint a claim URL manually, then serve. Any explicit arguments are
+# handed to exec unchanged.
 set -eu
 
 if [ "$#" -gt 0 ]; then
@@ -12,9 +12,21 @@ dir=${FNL_DIR:-/var/lib/friendsnet/lighthouse}
 name=${FNL_NAME:-lighthouse}
 public_host=${FNL_PUBLIC_HOST:-}
 claim_port=${FNL_CLAIM_PORT:-9443}
-transfer_port=${FNL_TRANSFER_PORT:-20000}
-udp_port=${FNL_UDP_PORT:-4242}
+transfer_start=${FNL_TRANSFER_PORT_START:-20000}
+transfer_end=${FNL_TRANSFER_PORT_END:-20100}
+udp_start=${FNL_UDP_PORT_START:-6001}
+udp_end=${FNL_UDP_PORT_END:-6016}
 auto_init=${FNL_AUTO_INIT:-1}
+
+# Deprecated single-port aliases.
+if [ -n "${FNL_TRANSFER_PORT:-}" ]; then
+	transfer_start=$FNL_TRANSFER_PORT
+	transfer_end=$FNL_TRANSFER_PORT
+fi
+if [ -n "${FNL_UDP_PORT:-}" ]; then
+	udp_start=$FNL_UDP_PORT
+	udp_end=$FNL_UDP_PORT
+fi
 
 if [ ! -f "$dir/state.json" ]; then
 	if [ "$auto_init" = "0" ]; then
@@ -23,7 +35,8 @@ fnl: $dir is not initialized and FNL_AUTO_INIT=0.
 Initialize the volume explicitly, then restart the container:
   docker compose run --rm lighthouse fnl init --dir $dir --name $name \\
     --public-host <public-host> --claim-port $claim_port \\
-    --transfer-start $transfer_port --transfer-end $transfer_port --udp-port $udp_port \\
+    --transfer-start $transfer_start --transfer-end $transfer_end \\
+    --udp-port-start $udp_start --udp-port-end $udp_end \\
     --yes --no-service
 EOF
 		exit 1
@@ -40,8 +53,16 @@ EOF
 	# attached to a TTY: no prompts, no systemd user service.
 	fnl init --dir "$dir" --name "$name" --public-host "$public_host" \
 		--claim-addr "0.0.0.0:$claim_port" --claim-port "$claim_port" \
-		--transfer-start "$transfer_port" --transfer-end "$transfer_port" \
-		--udp-port "$udp_port" --yes --no-service
+		--transfer-start "$transfer_start" --transfer-end "$transfer_end" \
+		--udp-port-start "$udp_start" --udp-port-end "$udp_end" --yes --no-service
 fi
+
+# Initialization never mints a claim URL. Tell the operator how to request one
+# without requiring shell access to the image.
+cat <<'EOF'
+No claim URL generated. To invite a provider, run:
+  docker compose exec lighthouse fnl claim code
+(or, without Compose: docker exec <container> fnl claim code)
+EOF
 
 exec fnl serve --dir "$dir"

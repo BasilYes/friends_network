@@ -23,7 +23,7 @@ func controlResult(t *testing.T, payload []byte) apiv1.ProvisionResult {
 func TestHandleControlDispatch(t *testing.T) {
 	t.Run("invalid json", func(t *testing.T) {
 		i, _ := cacheInstance(t)
-		resp, err := i.handleControl([]byte(`{"type":`))
+		resp, err := i.handleControl(testBindingID, []byte(`{"type":`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -39,7 +39,7 @@ func TestHandleControlDispatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp, err := i.handleControl(payload)
+		resp, err := i.handleControl(testBindingID, payload)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +54,7 @@ func TestHandleControlDispatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp, err := i.handleControl(payload)
+		resp, err := i.handleControl(testBindingID, payload)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -71,14 +71,14 @@ func TestHandleControlDispatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp, err := i.handleControl(payload)
+		resp, err := i.handleControl(testBindingID, payload)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if pr := controlResult(t, resp); !pr.OK {
 			t.Fatalf("%+v", pr)
 		}
-		if e, ok := i.lookupState("d9"); !ok || e.Revision != 4 {
+		if e, ok := i.lookupState(testBindingID, "d9"); !ok || e.Revision != 4 {
 			t.Fatalf("update not applied: %+v", e)
 		}
 	})
@@ -90,13 +90,16 @@ func TestHandleControlDispatch(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer inst.Close()
-		inst.state.Provider = &ProviderBinding{ProviderID: "pr_revoke", NetworkID: "nw", TransferPort: freePort(t)}
+		b := &ProviderBinding{ID: "bind_revoke", ProviderID: "pr_revoke", NetworkID: "nw", TransferPort: freePort(t)}
+		inst.mu.Lock()
+		inst.state.Bindings = []*ProviderBinding{b}
+		inst.mu.Unlock()
 		payload, err := json.Marshal(apiv1.TunnelControl{Type: apiv1.TunnelControlRevoke,
 			Revoke: &apiv1.TunnelRevoke{Reason: "unit revocation"}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp, err := inst.handleControl(payload)
+		resp, err := inst.handleControl(b.ID, payload)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,10 +107,10 @@ func TestHandleControlDispatch(t *testing.T) {
 			t.Fatalf("%+v", pr)
 		}
 		// The teardown is deferred so the provider can finish its exchange;
-		// afterwards the lighthouse is unclaimed with a fresh claim code.
+		// afterwards only this binding is gone and no claim code was minted.
 		waitFor(t, 3*time.Second, func() bool {
 			st := inst.State()
-			return st.Provider == nil && st.ClaimCodeHash != ""
+			return len(st.Bindings) == 0 && st.ClaimCodeHash == ""
 		})
 	})
 }
@@ -120,7 +123,7 @@ func TestHandleProvisionGuards(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer inst.Close()
-		resp, err := inst.handleProvision(&apiv1.LighthouseConfig{APIVersion: apiv1.Version})
+		resp, err := inst.handleProvision("bind_missing", &apiv1.LighthouseConfig{APIVersion: apiv1.Version})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -136,13 +139,37 @@ func TestHandleProvisionGuards(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer inst.Close()
-		inst.state.Provider = &ProviderBinding{ProviderID: "pr_a", NetworkID: "nw_a"}
+		b := &ProviderBinding{ID: "bind_a", ProviderID: "pr_a", NetworkID: "nw_a"}
+		inst.mu.Lock()
+		inst.state.Bindings = []*ProviderBinding{b}
+		inst.mu.Unlock()
 		cfg, _ := testConfig(t) // ProviderID pr_test, NetworkID nw_test
-		resp, err := inst.handleProvision(cfg)
+		resp, err := inst.handleProvision(b.ID, cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if pr := controlResult(t, resp); pr.OK || !strings.Contains(pr.Message, "different provider or network") {
+			t.Fatalf("%+v", pr)
+		}
+	})
+
+	t.Run("listen port must match the binding", func(t *testing.T) {
+		dir, _ := initInstance(t)
+		inst, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer inst.Close()
+		b := &ProviderBinding{ID: "bind_a", ProviderID: "pr_test", NetworkID: "nw_test", UDPPort: 6001}
+		inst.mu.Lock()
+		inst.state.Bindings = []*ProviderBinding{b}
+		inst.mu.Unlock()
+		cfg, _ := testConfig(t) // ListenPort 4242
+		resp, err := inst.handleProvision(b.ID, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pr := controlResult(t, resp); pr.OK || !strings.Contains(pr.Message, "does not match the binding's UDP port") {
 			t.Fatalf("%+v", pr)
 		}
 	})

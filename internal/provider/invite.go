@@ -47,13 +47,13 @@ func (s *Service) CreateInvite(ctx context.Context, networkName string, ttl time
 	}
 	var designated *apiv1.TransferEndpoint
 	for i := range endpoints {
-		if endpoints[i].LighthouseID == target.ID {
+		if endpoints[i].LighthouseID == target.InstanceID {
 			designated = &endpoints[i]
 			break
 		}
 	}
 	if designated == nil {
-		return nil, fmt.Errorf("lighthouse %s has no transfer endpoint", target.ID)
+		return nil, fmt.Errorf("lighthouse %s has no transfer endpoint", target.InstanceID)
 	}
 	ca, err := s.store.GetActiveCA(ctx, n.ID)
 	if err != nil {

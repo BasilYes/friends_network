@@ -48,9 +48,11 @@ FNHOST1
 <nonce>
 ```
 
-The lighthouse rejects a missing preamble, an unknown purpose, a provider or
-network that does not match its binding, a different lighthouse ID, a timestamp
-outside five minutes, a replayed nonce, or an invalid signature.
+`lighthouse_id` is the lighthouse's stable **instance ID**, not a provider-local
+registration ID. The lighthouse rejects a missing preamble, an unknown purpose,
+a provider or network that does not match the binding that owns the transfer
+port, a different lighthouse ID, a timestamp outside five minutes, a replayed
+nonce, or an invalid signature.
 
 ## State request and response
 
@@ -143,6 +145,67 @@ The provider reply is an `EnrollmentReply`: either a typed `Error`, or a
 provider deletes the invite only after successful enrollment and publishes the
 new host entry plus the invite deletion to the designated lighthouse.
 
+## Lighthouse claim
+
+A provider posts a `ClaimRequest` to the lighthouse claim listener over mutual
+TLS:
+
+```json
+{
+  "api_version": "1",
+  "code": "single-use claim code",
+  "provider_id": "pr_...",
+  "provider_name": "Alice",
+  "control_plane_fingerprint": "sha256:...",
+  "network_id": "nw_...",
+  "network_name": "family"
+}
+```
+
+A valid, unexpired, unused code is accepted immediately unless the lighthouse
+enables `claim_require_approval`. A network ID may be bound only once per
+lighthouse instance; a duplicate claim is refused without disturbing the
+existing binding. The lighthouse allocates one transfer port and one UDP port
+for the binding and answers with a `ClaimResponse`; see
+[`examples/claim-response.json`](examples/claim-response.json):
+
+```json
+{
+  "status": "approved",
+  "claim_id": "claim_...",
+  "lighthouse_id": "lh_...",
+  "lighthouse_name": "lh1",
+  "lighthouse_identity_key": "base64 raw Ed25519 public key",
+  "lighthouse_nebula_key": "PEM Nebula public key",
+  "transfer_endpoint": {
+    "lighthouse_id": "lh_...",
+    "address": "lh1.example.net:20000",
+    "nebula_underlay": "lh1.example.net:6001"
+  },
+  "underlay": "lh1.example.net:6001",
+  "udp_port": 6001
+}
+```
+
+`lighthouse_id` and `transfer_endpoint.lighthouse_id` are the lighthouse
+instance ID. `underlay`, `transfer_endpoint.nebula_underlay`, and `udp_port`
+identify the UDP endpoint assigned to this binding. The provider records them
+per registration and advertises them to agents. A second claim creates its own
+transfer endpoint, underlay, and UDP port.
+
+In approval mode, the provider waits for the operator's decision. Rejection
+closes the connection without binding; an approval-time failure (for example a
+duplicate network or port exhaustion) is returned as a typed error.
+
+## Provider registration identity
+
+The provider stores a local registration ID and the lighthouse instance ID for
+each claimed network. The local ID is used by provider administration, invite
+foreign keys, and tunnel management. The instance ID is used in transfer
+endpoints, `State.Lighthouses[].ID`, `LighthouseConfig.Lighthouses[].ID`, and
+host-authentication audiences. Existing rows migrate with
+`instance_id = id`.
+
 ## State document
 
 See [`examples/state.json`](examples/state.json). The state is typed and
@@ -151,7 +214,8 @@ network-scoped:
 - provider and network identity, control-plane fingerprint and signing key
 - allowed CIDRs, group catalog, known host names
 - membership certificate, CA trust bundle, blocklist, addresses, groups
-- lighthouse overlay addresses and public underlay addresses
+- lighthouse overlay addresses and public underlay addresses; lighthouse IDs are
+  instance IDs
 - transfer endpoint list for state-sync failover
 - monotonically increasing revision
 
@@ -160,8 +224,15 @@ or firewall rules. Those are device-owned.
 
 ## Provider tunnel control messages
 
-The provider-initiated tunnel carries typed control messages. The provider sends
-`provision` and `revoke` as before, plus revisioned cache updates:
+The provider opens one HTTP/2 `CONNECT /tunnel` stream per binding. It names the
+network in the `X-Friendsnet-Network` request header; HTTP/2 CONNECT cannot carry
+a query string. The lighthouse matches the peer certificate fingerprint and
+network ID to one binding. A missing header is accepted only when exactly one
+binding matches the certificate, preserving older-provider behavior. An unknown
+network or a certificate that matches no binding is rejected.
+
+The tunnel carries typed control messages. The provider sends `provision` and
+`revoke` for its binding, plus revisioned cache updates:
 
 ```json
 {
@@ -178,13 +249,20 @@ The provider-initiated tunnel carries typed control messages. The provider sends
 ```
 
 `mode` is `delta` or `snapshot`; a snapshot replaces the host and invite tables.
-Updates are applied atomically after provider/network binding checks and
-revision ordering. An equal-revision state-ID conflict rejects the whole update.
-The lighthouse stores no history.
+Updates are applied atomically to the tunnel's binding after provider/network
+checks and revision ordering. An equal-revision state-ID conflict rejects the
+whole update. Entries, invites, observations, and revision counters never cross
+bindings, and the lighthouse stores no history.
+
+`provision` includes the binding's `listen_port`; the lighthouse rejects a
+configuration whose listen port does not equal the UDP port allocated at claim
+time. The provisioned certificate and configuration are stored under
+`nebula/<binding>/`, and each binding has its own Nebula process.
 
 The lighthouse reports observed activity with `type: "host_observed"` and a
-list of `{device_key, host_id, revision, seen_at}`. It never reports Nebula
-instance state, handshake details, or agent health payloads.
+list of `{device_key, host_id, revision, seen_at}`. The provider applies an
+observation only to a host that belongs to the tunnel's network. It never
+reports Nebula instance state, handshake details, or agent health payloads.
 
 ## Errors
 

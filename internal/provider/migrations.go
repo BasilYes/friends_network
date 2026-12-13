@@ -173,4 +173,17 @@ var migrations = []db.Migration{
 			`ALTER TABLE invites DROP COLUMN enc_priv_key`,
 		},
 	},
+	{
+		Version: 4,
+		Name:    "lighthouse_instance_id",
+		Up: []string{
+			`ALTER TABLE lighthouses ADD COLUMN instance_id TEXT NOT NULL DEFAULT ''`,
+			`UPDATE lighthouses SET instance_id = id WHERE instance_id = ''`,
+			`CREATE UNIQUE INDEX lighthouses_network_instance ON lighthouses(network_id, instance_id)`,
+		},
+		Down: []string{
+			`DROP INDEX lighthouses_network_instance`,
+			`ALTER TABLE lighthouses DROP COLUMN instance_id`,
+		},
+	},
 }

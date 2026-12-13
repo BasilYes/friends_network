@@ -1,14 +1,15 @@
 #!/bin/sh
-# Minimal container-local supervisor for the lighthouse Nebula instance. fnl
-# invokes this through nebula_start_command/nebula_reload_command and provides
-# FNL_DIR/FNL_CONFIG in the environment.
+# Minimal container-local supervisor for a lighthouse Nebula instance. fnl
+# invokes this per binding through nebula_start_command/nebula_reload_command and
+# provides FNL_DIR/FNL_BINDING/FNL_NETWORK/FNL_CONFIG in the environment.
 set -eu
 
 action=${1:?usage: lighthouse-nebula start|reload|stop}
 dir=${FNL_DIR:-/state/lighthouse}
-cfg=${FNL_CONFIG:-$dir/nebula/config.yml}
-pidfile=$dir/nebula.pid
-log=$dir/nebula.log
+binding=${FNL_BINDING:-default}
+cfg=${FNL_CONFIG:-$dir/nebula/$binding/config.yml}
+pidfile=$dir/nebula-$binding.pid
+log=$dir/nebula-$binding.log
 
 running() {
   [ -f "$pidfile" ] || return 1

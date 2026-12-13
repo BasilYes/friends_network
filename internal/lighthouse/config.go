@@ -22,8 +22,16 @@ type Config struct {
 	ClaimPort         int    `json:"claim_port"`
 	TransferPortStart int    `json:"transfer_port_start"`
 	TransferPortEnd   int    `json:"transfer_port_end"`
-	UDPPort           int    `json:"udp_port"`
-	NebulaBin         string `json:"nebula_bin,omitempty"`
+	// UDPPortStart and UDPPortEnd bound the per-binding Nebula UDP ports.
+	UDPPortStart int `json:"udp_port_start"`
+	UDPPortEnd   int `json:"udp_port_end"`
+	// UDPPort is the legacy single-port setting. It is accepted for upgrades
+	// and becomes a single-port range when the range is unset.
+	UDPPort int `json:"udp_port,omitempty"`
+	// ClaimRequireApproval keeps the pending-claim accept/reject flow instead
+	// of auto-accepting valid claims.
+	ClaimRequireApproval bool   `json:"claim_require_approval,omitempty"`
+	NebulaBin            string `json:"nebula_bin,omitempty"`
 	// NebulaMode selects who owns the Nebula process: auto (default),
 	// child (the lighthouse supervises it), or systemd (a deployment unit
 	// owns it). It takes precedence over nebula_*_command and systemd
@@ -65,7 +73,7 @@ func DefaultConfig(name, publicHost string) Config {
 		Name: name, PublicHost: publicHost,
 		ClaimAddr: "0.0.0.0:9443", AdminAddr: "127.0.0.1:9444",
 		ClaimPort: 9443, TransferPortStart: 20000, TransferPortEnd: 20100,
-		UDPPort: 4242, NebulaMode: NebulaModeAuto,
+		UDPPortStart: 6001, UDPPortEnd: 6016, NebulaMode: NebulaModeAuto,
 	}
 }
 
@@ -116,8 +124,22 @@ func (c *Config) ApplyDefaults() {
 	if c.TransferPortEnd == 0 {
 		c.TransferPortEnd = 20100
 	}
-	if c.UDPPort == 0 {
-		c.UDPPort = 4242
+	if c.UDPPortStart == 0 && c.UDPPortEnd == 0 {
+		if c.UDPPort != 0 {
+			// A legacy single-port configuration keeps working as a
+			// one-address range until the operator widens it.
+			c.UDPPortStart = c.UDPPort
+			c.UDPPortEnd = c.UDPPort
+		} else {
+			c.UDPPortStart = 6001
+			c.UDPPortEnd = 6016
+		}
+	}
+	if c.UDPPortStart == 0 {
+		c.UDPPortStart = c.UDPPortEnd
+	}
+	if c.UDPPortEnd == 0 {
+		c.UDPPortEnd = c.UDPPortStart
 	}
 	if c.NebulaMode == "" {
 		c.NebulaMode = NebulaModeAuto
@@ -147,8 +169,8 @@ func (c *Config) Validate() error {
 	if c.TransferPortStart < 1 || c.TransferPortEnd > 65535 || c.TransferPortStart > c.TransferPortEnd {
 		return fmt.Errorf("invalid transfer port range %d-%d", c.TransferPortStart, c.TransferPortEnd)
 	}
-	if c.UDPPort < 1 || c.UDPPort > 65535 {
-		return fmt.Errorf("invalid UDP port %d", c.UDPPort)
+	if c.UDPPortStart < 1 || c.UDPPortEnd > 65535 || c.UDPPortStart > c.UDPPortEnd {
+		return fmt.Errorf("invalid UDP port range %d-%d", c.UDPPortStart, c.UDPPortEnd)
 	}
 	if c.ClaimPort < 1 || c.ClaimPort > 65535 {
 		return fmt.Errorf("invalid claim port %d", c.ClaimPort)
@@ -171,8 +193,11 @@ func (c *Config) Save(path string) error {
 	return writeAtomic(path, b, 0o600)
 }
 
-// ProviderBinding is the provider allowed to use this lighthouse.
+// ProviderBinding is one provider/network association served by this
+// lighthouse. Each binding owns its transfer port, Nebula UDP port, cache,
+// configuration directory, Nebula process, and tunnel.
 type ProviderBinding struct {
+	ID                      string    `json:"id"`
 	ProviderID              string    `json:"provider_id"`
 	ProviderName            string    `json:"provider_name"`
 	NetworkID               string    `json:"network_id"`
@@ -180,8 +205,21 @@ type ProviderBinding struct {
 	ControlPlaneFingerprint string    `json:"control_plane_fingerprint"`
 	TransferPort            int       `json:"transfer_port"`
 	TransferAddress         string    `json:"transfer_address"`
+	UDPPort                 int       `json:"udp_port"`
 	ApprovedAt              time.Time `json:"approved_at"`
 	ClaimID                 string    `json:"claim_id"`
+	Provisioned             bool      `json:"provisioned,omitempty"`
+	LastProvision           time.Time `json:"last_provision,omitempty"`
+	Cache                   *Cache    `json:"cache,omitempty"`
+}
+
+// ensureCache initializes a binding's cache in place.
+func (b *ProviderBinding) ensureCache() *Cache {
+	if b.Cache == nil {
+		b.Cache = &Cache{}
+	}
+	b.Cache.ensure()
+	return b.Cache
 }
 
 // CacheInvite is a published invite hash and its expiry.
@@ -200,21 +238,25 @@ type Cache struct {
 
 // State is the persisted lighthouse instance state.
 type State struct {
-	InstanceID      string           `json:"instance_id"`
-	Name            string           `json:"name"`
-	IdentityPubKey  string           `json:"identity_pubkey"`
-	IdentityPrivPEM string           `json:"identity_priv_pem"`
-	NebulaPubKey    string           `json:"nebula_pubkey"`
-	NebulaPrivPEM   string           `json:"nebula_priv_pem"`
-	TLSCertPEM      string           `json:"tls_cert_pem"`
-	TLSKeyPEM       string           `json:"tls_key_pem"`
-	TLSPin          string           `json:"tls_pin"`
-	ClaimCodeHash   string           `json:"claim_code_hash,omitempty"`
-	ClaimCodeExpiry time.Time        `json:"claim_code_expiry,omitempty"`
-	Provider        *ProviderBinding `json:"provider,omitempty"`
-	Provisioned     bool             `json:"provisioned"`
-	LastProvision   time.Time        `json:"last_provision,omitempty"`
-	Cache           *Cache           `json:"cache,omitempty"`
+	InstanceID      string             `json:"instance_id"`
+	Name            string             `json:"name"`
+	IdentityPubKey  string             `json:"identity_pubkey"`
+	IdentityPrivPEM string             `json:"identity_priv_pem"`
+	NebulaPubKey    string             `json:"nebula_pubkey"`
+	NebulaPrivPEM   string             `json:"nebula_priv_pem"`
+	TLSCertPEM      string             `json:"tls_cert_pem"`
+	TLSKeyPEM       string             `json:"tls_key_pem"`
+	TLSPin          string             `json:"tls_pin"`
+	ClaimCodeHash   string             `json:"claim_code_hash,omitempty"`
+	ClaimCodeExpiry time.Time          `json:"claim_code_expiry,omitempty"`
+	Bindings        []*ProviderBinding `json:"bindings,omitempty"`
+
+	// Legacy single-binding fields. They are read once on Open, migrated into
+	// Bindings, and then cleared before the state is saved.
+	Provider      *ProviderBinding `json:"provider,omitempty"`
+	Provisioned   bool             `json:"provisioned,omitempty"`
+	LastProvision time.Time        `json:"last_provision,omitempty"`
+	Cache         *Cache           `json:"cache,omitempty"`
 }
 
 // LoadState loads instance state.

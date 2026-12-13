@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/basilyes/friends_network/internal/provider"
 	"github.com/basilyes/friends_network/internal/userservice"
@@ -262,5 +263,57 @@ func TestInitServiceRefusesUnitCollision(t *testing.T) {
 	}
 	if provider.Exists(dir) {
 		t.Fatal("collision created provider state before failing")
+	}
+}
+
+func captureStdout(t *testing.T, fn func() error) string {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	ferr := fn()
+	w.Close()
+	os.Stdout = old
+	b, _ := io.ReadAll(r)
+	if ferr != nil {
+		t.Fatal(ferr)
+	}
+	return string(b)
+}
+
+func TestLighthouseListShowsRegistrationAndInstanceIDs(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	if _, err := provider.Init(ctx, provider.InitOptions{Dir: dir, ProviderName: "Alice",
+		AdminPassword: "password123", AdminAddr: "127.0.0.1:0"}); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := provider.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := svc.CreateNetwork(ctx, "family", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := provider.LighthouseRecord{
+		ID: "lh_local", InstanceID: "lh_instance", NetworkID: n.ID, ProviderID: svc.Provider().ID,
+		IdentityPubKey: "identity", TransferAddress: "lh.example:20000", TransferPort: 20000,
+		UnderlayAddress: "lh.example:6001", UDPPort: 6001, NebulaPubKey: "neb",
+		Status: "ready", CreatedAt: time.Now(),
+	}
+	if err := svc.Store().CreateLighthouse(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	svc.Close()
+
+	out := captureStdout(t, func() error {
+		return cmdLighthouse([]string{"ls", "--dir", dir})
+	})
+	if !strings.Contains(out, "lh_local") || !strings.Contains(out, "instance=lh_instance") {
+		t.Fatalf("lighthouse listing does not show both identifiers:\n%s", out)
 	}
 }

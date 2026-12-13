@@ -24,7 +24,7 @@ func TestIngestObservations(t *testing.T) {
 
 	t.Run("matching observation updates the host", func(t *testing.T) {
 		obs := []apiv1.HostObservation{{DeviceKey: devKey, HostID: hostID, Revision: 42, SeenAt: seen}}
-		if err := svc.ingestObservations(ctx, obs); err != nil {
+		if err := svc.ingestObservations(ctx, n.ID, obs); err != nil {
 			t.Fatal(err)
 		}
 		host, err := svc.store.GetHost(ctx, hostID)
@@ -45,7 +45,7 @@ func TestIngestObservations(t *testing.T) {
 			t.Fatal(err)
 		}
 		obs := []apiv1.HostObservation{{DeviceKey: "not-the-device-key", HostID: hostID, Revision: 44, SeenAt: seen.Add(2 * time.Hour)}}
-		if err := svc.ingestObservations(ctx, obs); err != nil {
+		if err := svc.ingestObservations(ctx, n.ID, obs); err != nil {
 			t.Fatal(err)
 		}
 		after, err := svc.store.GetHost(ctx, hostID)
@@ -59,8 +59,33 @@ func TestIngestObservations(t *testing.T) {
 
 	t.Run("unknown host is skipped", func(t *testing.T) {
 		obs := []apiv1.HostObservation{{DeviceKey: devKey, HostID: "host_nope", Revision: 1, SeenAt: seen}}
-		if err := svc.ingestObservations(ctx, obs); err != nil {
+		if err := svc.ingestObservations(ctx, n.ID, obs); err != nil {
 			t.Fatalf("unknown host produced an error: %v", err)
+		}
+	})
+
+	t.Run("observations from another network are skipped", func(t *testing.T) {
+		other, err := svc.CreateNetwork(ctx, "friends", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherTok, _ := newStoreInvite(t, svc, other.ID, time.Now().Add(time.Hour))
+		otherState, otherKey := mustEnroll(t, svc, other.ID, otherTok)
+		otherHostID := otherState.Membership.HostID
+		before, err := svc.store.GetHost(ctx, otherHostID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obs := []apiv1.HostObservation{{DeviceKey: otherKey, HostID: otherHostID, Revision: 46, SeenAt: seen.Add(4 * time.Hour)}}
+		if err := svc.ingestObservations(ctx, n.ID, obs); err != nil {
+			t.Fatal(err)
+		}
+		after, err := svc.store.GetHost(ctx, otherHostID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !after.LastSeen.Equal(before.LastSeen) || after.AppliedRevision != before.AppliedRevision {
+			t.Fatalf("observation crossed bindings: %+v", after)
 		}
 	})
 
@@ -73,7 +98,7 @@ func TestIngestObservations(t *testing.T) {
 			t.Fatal(err)
 		}
 		obs := []apiv1.HostObservation{{DeviceKey: devKey, HostID: hostID, Revision: 45, SeenAt: seen.Add(3 * time.Hour)}}
-		if err := svc.ingestObservations(ctx, obs); err != nil {
+		if err := svc.ingestObservations(ctx, n.ID, obs); err != nil {
 			t.Fatal(err)
 		}
 		after, err := svc.store.GetHost(ctx, hostID)
@@ -99,7 +124,7 @@ func TestHandleTunnelControlReplies(t *testing.T) {
 
 	decode := func(t *testing.T, payload []byte) apiv1.ProvisionResult {
 		t.Helper()
-		resp, err := svc.handleTunnelControl(ctx, payload)
+		resp, err := svc.handleTunnelControl(ctx, n.ID, payload)
 		if err != nil {
 			t.Fatalf("handleTunnelControl: %v", err)
 		}

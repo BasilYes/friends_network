@@ -176,13 +176,15 @@ log "initialize provider and lighthouse identities (one-off containers)"
 dc run --rm --no-deps lh-a fnl init \
   --dir /state/lighthouse --name lh-a --public-host lh-a \
   --claim-addr 0.0.0.0:9443 --admin-addr 127.0.0.1:9444 \
-  --claim-port 9443 --transfer-start 20000 --transfer-end 20010 --udp-port 4242 \
+  --claim-port 9443 --transfer-start 20000 --transfer-end 20010 \
+  --udp-port-start 4242 --udp-port-end 4245 \
   --yes --no-service >"$E2E_ROOT/lh-a.claim" 2>"$E2E_ROOT/lh-a.init.log" \
   || die "lh-a init failed: $(cat "$E2E_ROOT/lh-a.init.log")"
 dc run --rm --no-deps lh-b fnl init \
   --dir /state/lighthouse --name lh-b --public-host lh-b \
   --claim-addr 0.0.0.0:9443 --admin-addr 127.0.0.1:9444 \
-  --claim-port 9443 --transfer-start 20000 --transfer-end 20010 --udp-port 4242 \
+  --claim-port 9443 --transfer-start 20000 --transfer-end 20010 \
+  --udp-port-start 4242 --udp-port-end 4245 \
   --yes --no-service >"$E2E_ROOT/lh-b.claim" 2>"$E2E_ROOT/lh-b.init.log" \
   || die "lh-b init failed: $(cat "$E2E_ROOT/lh-b.init.log")"
 
@@ -195,8 +197,6 @@ dc run --rm --no-deps prov-b fnd init \
   --admin-addr 127.0.0.1:8444 --yes --no-service \
   >"$E2E_ROOT/prov-b.init" 2>&1 || die "prov-b init failed: $(cat "$E2E_ROOT/prov-b.init")"
 
-CLAIM_A=$(grep -m1 '^friendsnet-lighthouse://' "$E2E_ROOT/lh-a.claim") || die "lh-a did not print a claim URL"
-CLAIM_B=$(grep -m1 '^friendsnet-lighthouse://' "$E2E_ROOT/lh-b.claim") || die "lh-b did not print a claim URL"
 ok "provider and lighthouse state initialized"
 
 # ---------------------------------------------------------------------------
@@ -209,6 +209,14 @@ done
 ok "all containers are healthy"
 
 # ---------------------------------------------------------------------------
+log "mint claim codes explicitly"
+CLAIM_A=$(in_c lh-a sh -c 'fnl claim code --dir /state/lighthouse' | grep -o 'friendsnet-lighthouse://[^ ]*' | head -1) || true
+CLAIM_B=$(in_c lh-b sh -c 'fnl claim code --dir /state/lighthouse' | grep -o 'friendsnet-lighthouse://[^ ]*' | head -1) || true
+[[ -n $CLAIM_A ]] || die "lh-a did not mint a claim URL"
+[[ -n $CLAIM_B ]] || die "lh-b did not mint a claim URL"
+ok "claim URLs minted with fnl claim code"
+
+# ---------------------------------------------------------------------------
 log "provider creates independent networks"
 net_a=$(in_c prov-a fnd network create --dir /state/provider --name family --groups admin,friends)
 net_b=$(in_c prov-b fnd network create --dir /state/provider --name lab --groups admin,friends)
@@ -219,28 +227,11 @@ prefix_b=$(printf '%s\n' "$net_b" | sed -n 's/^  ipv6: //p')
 [[ -n $prefix_a && -n $prefix_b && $prefix_a != "$prefix_b" ]] && ok "independent IPv6 prefixes" || bad "independent IPv6 prefixes"
 
 # ---------------------------------------------------------------------------
-log "reverse lighthouse claim: provider outbound, operator approval"
+log "reverse lighthouse claim: provider outbound, auto-accepted"
 claim_one() {
   local prov=$1 lh=$2 network=$3 url=$4 logfile=$5
-  (in_c "$prov" fnd lighthouse claim --dir /state/provider --network "$network" "$url") >"$logfile" 2>&1 &
-  local pid=$!
-  local id="" out
-  for _ in $(seq 1 200); do
-    if ! kill -0 "$pid" 2>/dev/null; then
-      wait "$pid" || true
-      die "claim for $prov exited before becoming pending: $(cat "$logfile")"
-    fi
-    out=$(in_c "$lh" fnl claim ls --dir /state/lighthouse 2>/dev/null || true)
-    if [[ -n $out && $out != *"no pending claims"* ]]; then
-      id=$(printf '%s\n' "$out" | awk 'NR==1{print $1}')
-      break
-    fi
-    sleep 0.1
-  done
-  [[ -n $id ]] || { kill "$pid" 2>/dev/null || true; die "claim for $prov never became pending"; }
-  in_c "$lh" fnl claim accept --dir /state/lighthouse "$id" >/dev/null \
-    || die "operator approval for $id failed"
-  wait "$pid" || die "claim command for $prov failed: $(cat "$logfile")"
+  in_c "$prov" fnd lighthouse claim --dir /state/provider --network "$network" "$url" >"$logfile" 2>&1 \
+    || die "claim command for $prov failed: $(cat "$logfile")"
   # The claim CLI's tunnel is short-lived and dies with the process. Drain
   # it so the later "tunnel is online" check observes the provider's
   # long-running serve process reconnecting, not the dying claim tunnel.
@@ -248,7 +239,7 @@ claim_one() {
     if in_c "$lh" sh -c 'fnl status --dir /state/lighthouse --json | grep -q "\"tunnel_online\": false'; then break; fi
     sleep 0.1
   done
-  ok "claim approved: $prov -> $lh ($id)"
+  ok "claim accepted: $prov -> $lh"
 }
 
 claim_one prov-a lh-a family "$CLAIM_A" "$E2E_ROOT/claim-a.log"
@@ -270,10 +261,10 @@ assert_contains "$status_lh_b" '"provider_name": "Bob"' "lh-b bound to Bob"
 assert_contains "$status_lh_a" '"transfer_address": "lh-a:20000"' "lh-a advertises a public transfer endpoint"
 assert_contains "$status_lh_b" '"transfer_address": "lh-b:20000"' "lh-b advertises a public transfer endpoint"
 
-# An already-claimed lighthouse refuses a second claim: the lighthouse
-# rejects the duplicate binding before it even validates the code itself.
+# A claim code is single use: replaying the consumed lh-a code is refused.
 reuse_out=$(in_c prov-b fnd lighthouse claim --dir /state/provider --network lab "$CLAIM_A" 2>&1) && reuse_rc=0 || reuse_rc=$?
-[[ $reuse_rc -ne 0 ]] && ok "already-claimed lighthouse rejects a second claim" || bad "already-claimed lighthouse accepted a second claim"
+[[ $reuse_rc -ne 0 ]] && ok "consumed claim code is rejected" || bad "consumed claim code was accepted"
+assert_contains "$reuse_out" "no claim code is active" "replayed code is reported as used or inactive"
 
 # ---------------------------------------------------------------------------
 log "invites, fingerprint pinning, and enrollment"
@@ -431,7 +422,7 @@ for _ in $(seq 1 150); do
   sleep 0.2
 done
 assert_contains "$status_after_restart" '"transfer_address": "lh-a:20000"' "transfer address survived restart"
-restart_ports=$(python3 -c 'import json,sys; print(",".join(str(p) for p in json.load(sys.stdin)["transfer_ports"]))' <<<"$status_after_restart")
+restart_ports=$(python3 -c 'import json,sys; print(",".join(str(b["transfer_port"]) for b in json.load(sys.stdin)["bindings"]))' <<<"$status_after_restart")
 assert_eq "$restart_ports" "20000" "transfer port survived restart"
 recovered=""
 for _ in $(seq 1 100); do

@@ -1,0 +1,15 @@
+{
+  "status": "approved",
+  "claim_id": "claim_01JABCDEF",
+  "lighthouse_id": "lh_01JLHINSTANCE",
+  "lighthouse_name": "lh1",
+  "lighthouse_identity_key": "base64 raw Ed25519 public key",
+  "lighthouse_nebula_key": "-----BEGIN NEBULA PUBLIC KEY-----\n...\n-----END NEBULA PUBLIC KEY-----\n",
+  "transfer_endpoint": {
+    "lighthouse_id": "lh_01JLHINSTANCE",
+    "address": "lh1.example.net:20000",
+    "nebula_underlay": "lh1.example.net:6001"
+  },
+  "underlay": "lh1.example.net:6001",
+  "udp_port": 6001
+}

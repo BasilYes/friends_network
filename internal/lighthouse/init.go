@@ -12,7 +12,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/basilyes/friends_network/internal/claimurl"
 	"github.com/basilyes/friends_network/internal/ids"
 	"github.com/basilyes/friends_network/internal/pki"
 )
@@ -27,23 +26,25 @@ type InitOptions struct {
 	ClaimPort         int
 	TransferPortStart int
 	TransferPortEnd   int
-	UDPPort           int
-	NebulaMode        string
-	Now               time.Time
+	UDPPortStart      int
+	UDPPortEnd        int
+	// UDPPort is the deprecated single-port alias for a one-port range.
+	UDPPort    int
+	NebulaMode string
+	Now        time.Time
 }
 
-// InitResult reports the generated lighthouse details.
+// InitResult reports the generated lighthouse details. Initialization creates
+// no claim code; the operator mints one explicitly with a claim-code command.
 type InitResult struct {
 	InstanceID string
-	ClaimURL   string
-	ClaimCode  string
 	TLSPin     string
 	Dir        string
 }
 
 // Init creates a lighthouse instance. It generates the identity keypair, the
-// Nebula keypair, a single-use claim code, and a self-signed claim TLS
-// certificate.
+// Nebula keypair, and a self-signed claim TLS certificate. It never generates a
+// claim code or URL.
 func Init(opts InitOptions) (*InitResult, error) {
 	if opts.Now.IsZero() {
 		opts.Now = time.Now()
@@ -70,8 +71,16 @@ func Init(opts InitOptions) (*InitResult, error) {
 	if opts.TransferPortEnd != 0 {
 		cfg.TransferPortEnd = opts.TransferPortEnd
 	}
-	if opts.UDPPort != 0 {
-		cfg.UDPPort = opts.UDPPort
+	if opts.UDPPortStart != 0 {
+		cfg.UDPPortStart = opts.UDPPortStart
+		cfg.UDPPortEnd = opts.UDPPortEnd
+	}
+	if opts.UDPPortEnd != 0 {
+		cfg.UDPPortEnd = opts.UDPPortEnd
+	}
+	if opts.UDPPortStart == 0 && opts.UDPPortEnd == 0 && opts.UDPPort != 0 {
+		cfg.UDPPortStart = opts.UDPPort
+		cfg.UDPPortEnd = opts.UDPPort
 	}
 	if opts.NebulaMode != "" {
 		cfg.NebulaMode = opts.NebulaMode
@@ -101,11 +110,6 @@ func Init(opts InitOptions) (*InitResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	code, err := ids.Token()
-	if err != nil {
-		return nil, err
-	}
-	code = code[:16]
 	idKeyPEM, err := x509.MarshalPKCS8PrivateKey(idPriv)
 	if err != nil {
 		return nil, err
@@ -120,14 +124,11 @@ func Init(opts InitOptions) (*InitResult, error) {
 		TLSCertPEM:      certPEM,
 		TLSKeyPEM:       keyPEM,
 		TLSPin:          pin,
-		ClaimCodeHash:   ids.HashToken(code),
-		ClaimCodeExpiry: opts.Now.Add(time.Hour),
 	}
 	if err := SaveState(paths.StatePath, state); err != nil {
 		return nil, err
 	}
-	link := claimurl.Encode(opts.PublicHost, cfg.ClaimPort, pin, code)
-	return &InitResult{InstanceID: state.InstanceID, ClaimURL: link, ClaimCode: code, TLSPin: pin, Dir: opts.Dir}, nil
+	return &InitResult{InstanceID: state.InstanceID, TLSPin: pin, Dir: opts.Dir}, nil
 }
 
 func selfSignedTLS(name string) (certPEM, keyPEM, pin string, err error) {

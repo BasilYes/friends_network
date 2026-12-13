@@ -46,7 +46,9 @@ func (c *relayConn) Close() error {
 
 // handleInviteRelay processes one invitation stream opened by a lighthouse. It
 // never parses tunnel framing; the relay header is the only structured part.
-func (s *Service) handleInviteRelay(ctx context.Context, conn *relayConn, lighthouseID string) {
+// The registration identifies the lighthouse instance on the wire and the
+// provider-local row that owns the invite.
+func (s *Service) handleInviteRelay(ctx context.Context, conn *relayConn, lh LighthouseRecord) {
 	defer conn.Close()
 	var hdr apiv1.InviteRelayHeader
 	if err := hostwire.ReadJSON(conn.remoteReader, &hdr); err != nil {
@@ -59,7 +61,7 @@ func (s *Service) handleInviteRelay(ctx context.Context, conn *relayConn, lighth
 		fail(apiv1.CodeIncompatibleVersion, "unsupported relay API version")
 		return
 	}
-	if hdr.ProviderID != s.provider.ID || hdr.LighthouseID != lighthouseID {
+	if hdr.ProviderID != s.provider.ID || hdr.LighthouseID != lh.InstanceID {
 		fail(apiv1.CodeForbidden, "relay is for a different provider or lighthouse")
 		return
 	}
@@ -68,7 +70,7 @@ func (s *Service) handleInviteRelay(ctx context.Context, conn *relayConn, lighth
 		fail(apiv1.CodeNotFound, "invite not found")
 		return
 	}
-	if inv.NetworkID != hdr.NetworkID || inv.LighthouseID != lighthouseID {
+	if inv.NetworkID != hdr.NetworkID || inv.LighthouseID != lh.ID {
 		fail(apiv1.CodeForbidden, "invite is for a different network or lighthouse")
 		return
 	}

@@ -33,31 +33,47 @@ func initInstance(t *testing.T) (string, *InitResult) {
 	tp := freePort(t)
 	res, err := Init(InitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
 		ClaimAddr: fmt.Sprintf("127.0.0.1:%d", p), AdminAddr: fmt.Sprintf("127.0.0.1:%d", freePort(t)),
-		TransferPortStart: tp, TransferPortEnd: tp, UDPPort: 4242,
+		TransferPortStart: tp, TransferPortEnd: tp, UDPPortStart: 4242, UDPPortEnd: 4242,
 		Now: time.Now()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	res2 := InitResult(*res)
-	_ = res2
 	return dir, res
 }
 
-func TestInitStoresOnlyHashAndPrivateFiles(t *testing.T) {
+// mintCode mints a claim code through the admin path and returns the code and
+// its URL.
+func mintCode(t *testing.T, inst *Instance) (string, string) {
+	t.Helper()
+	link, _, err := inst.MintClaimCode(time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cu, err := claimurl.Parse(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cu.Code, link
+}
+
+func TestInitStoresPrivateFilesWithoutClaimCode(t *testing.T) {
 	dir, res := initInstance(t)
 	paths := Layout(dir)
 	b, err := os.ReadFile(paths.StatePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(b), res.ClaimCode) {
-		t.Fatal("claim code stored in plaintext")
+	if strings.Contains(string(b), "claim_code_hash") {
+		t.Fatal("initialization stored a claim code")
 	}
 	st, err := LoadState(paths.StatePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.ClaimCodeHash == "" || st.TLSPin == "" || st.NebulaPrivPEM == "" {
+	if st.ClaimCodeHash != "" {
+		t.Fatalf("claim code hash generated at init: %q", st.ClaimCodeHash)
+	}
+	if st.TLSPin == "" || st.NebulaPrivPEM == "" || st.InstanceID == "" {
 		t.Fatalf("incomplete state: %+v", st)
 	}
 	for _, p := range []string{paths.StatePath, paths.ConfigPath} {
@@ -69,12 +85,15 @@ func TestInitStoresOnlyHashAndPrivateFiles(t *testing.T) {
 			t.Fatalf("%s mode %o", p, info.Mode().Perm())
 		}
 	}
-	cu, err := claimurl.Parse(res.ClaimURL)
+	if res.TLSPin != st.TLSPin {
+		t.Fatal("init result does not report the TLS pin")
+	}
+	cfg, err := LoadConfig(paths.ConfigPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cu.Code != res.ClaimCode || cu.PIN != res.TLSPin {
-		t.Fatal("claim URL does not carry the code and pin")
+	if cfg.UDPPortStart != 4242 || cfg.UDPPortEnd != 4242 {
+		t.Fatalf("udp range: %d-%d", cfg.UDPPortStart, cfg.UDPPortEnd)
 	}
 	if _, err := Init(InitOptions{Dir: dir, PublicHost: "127.0.0.1"}); err == nil {
 		t.Fatal("reinitialized an existing instance")
@@ -180,11 +199,11 @@ func TestTransferPortAllocationRefusesConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	port, err := inst.allocateTransferPort()
+	port, err := inst.allocateTransferPort("bind_one")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := inst.allocateTransferPort(); err == nil {
+	if _, err := inst.allocateTransferPort("bind_two"); err == nil {
 		t.Fatal("allocated the same transfer port twice")
 	}
 	inst.Close()
@@ -193,7 +212,7 @@ func TestTransferPortAllocationRefusesConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := inst2.startTransfer(port); err != nil {
+	if _, err := inst2.startTransfer(&ProviderBinding{ID: "bind_one", TransferPort: port}); err != nil {
 		t.Fatalf("could not restore transfer port: %v", err)
 	}
 	inst2.Close()
@@ -249,15 +268,18 @@ func TestRevocationStopsNebula(t *testing.T) {
 	}
 	marker := filepath.Join(t.TempDir(), "stopped")
 	inst.cfg.NebulaStopCommand = "touch " + marker
-	inst.state.Provider = &ProviderBinding{ProviderID: "p", NetworkID: "n", TransferPort: 1}
-	if _, err := inst.RevokeProvider(); err != nil {
+	b := &ProviderBinding{ID: "bind_one", ProviderID: "p", NetworkID: "n", TransferPort: 1}
+	inst.mu.Lock()
+	inst.state.Bindings = []*ProviderBinding{b}
+	inst.mu.Unlock()
+	if err := inst.RevokeBinding(b.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("stop command was not run: %v", err)
 	}
-	if inst.Status().Provider != nil {
-		t.Fatal("provider association was not removed")
+	if len(inst.Status().Bindings) != 0 {
+		t.Fatal("binding was not removed")
 	}
 }
 
@@ -267,7 +289,10 @@ func TestRevocationStopsNebulaBeforeRemovingAssociation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst.state.Provider = &ProviderBinding{ProviderID: "p", NetworkID: "n", TransferPort: 1}
+	b := &ProviderBinding{ID: "bind_one", ProviderID: "p", NetworkID: "n", TransferPort: 1}
+	inst.mu.Lock()
+	inst.state.Bindings = []*ProviderBinding{b}
+	inst.mu.Unlock()
 	if err := SaveState(inst.paths.StatePath, inst.state); err != nil {
 		t.Fatal(err)
 	}
@@ -275,44 +300,46 @@ func TestRevocationStopsNebulaBeforeRemovingAssociation(t *testing.T) {
 	// The stop command snapshots the on-disk state while it runs; the binding
 	// must still be present at that point.
 	inst.cfg.NebulaStopCommand = `cp "$FNL_DIR/state.json" ` + before
-	if _, err := inst.RevokeProvider(); err != nil {
+	if err := inst.RevokeBinding(b.ID); err != nil {
 		t.Fatal(err)
 	}
 	stopped, err := LoadState(before)
 	if err != nil {
 		t.Fatalf("stop command did not observe state: %v", err)
 	}
-	if stopped.Provider == nil {
-		t.Fatal("association was removed before Nebula was stopped")
+	if len(stopped.Bindings) != 1 {
+		t.Fatal("binding was removed before Nebula was stopped")
 	}
 	after, err := LoadState(inst.paths.StatePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.Provider != nil {
-		t.Fatal("provider association was not removed")
+	if len(after.Bindings) != 0 {
+		t.Fatal("binding was not removed")
 	}
 }
 
 func TestInvalidConfigKeepsLastKnownGood(t *testing.T) {
 	cfg, inst := testConfig(t)
-	if err := os.MkdirAll(inst.paths.ConfigDir, 0o700); err != nil {
+	b := &ProviderBinding{ID: "bind_one", ProviderID: "pr_test", NetworkID: "nw_test", UDPPort: 4242}
+	dir := inst.bindingDir(b.ID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	old := filepath.Join(inst.paths.ConfigDir, "config.yml")
+	old := filepath.Join(dir, "config.yml")
 	if err := os.WriteFile(old, []byte("old-good-config"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	inst.cfg.NebulaBin = "/bin/false"
-	if err := inst.applyConfig(context.Background(), cfg); err == nil {
+	if err := inst.applyConfig(context.Background(), b, cfg); err == nil {
 		t.Fatal("expected nebula test failure")
 	}
-	b, err := os.ReadFile(old)
+	got, err := os.ReadFile(old)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(b) != "old-good-config" {
-		t.Fatalf("old config replaced: %q", b)
+	if string(got) != "old-good-config" {
+		t.Fatalf("old config replaced: %q", got)
 	}
 }
 
@@ -331,15 +358,16 @@ func TestRevocationClosesTransferListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer inst.Close()
-	port, err := inst.allocateTransferPort()
+	b := &ProviderBinding{ID: "bind_one", ProviderID: "p", NetworkID: "n"}
+	port, err := inst.allocateTransferPort(b.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := inst.startTransfer(port); err != nil {
-		t.Fatal(err)
-	}
-	inst.state.Provider = &ProviderBinding{ProviderID: "p", NetworkID: "n", TransferPort: port}
-	if _, err := inst.RevokeProvider(); err != nil {
+	b.TransferPort = port
+	inst.mu.Lock()
+	inst.state.Bindings = []*ProviderBinding{b}
+	inst.mu.Unlock()
+	if err := inst.RevokeBinding(b.ID); err != nil {
 		t.Fatal(err)
 	}
 	addr := fmt.Sprintf("127.0.0.1:%d", port)

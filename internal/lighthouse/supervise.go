@@ -75,6 +75,8 @@ type childSupervisor struct {
 	configPath string
 	dir        string
 	instanceID string
+	bindingID  string
+	networkID  string
 	logf       func(string, ...any)
 
 	restartMin  time.Duration
@@ -90,7 +92,7 @@ type childSupervisor struct {
 	restart *time.Timer
 }
 
-func newChildSupervisor(bin, configPath, dir, instanceID string, logf func(string, ...any)) *childSupervisor {
+func newChildSupervisor(bin, configPath, dir, instanceID, bindingID, networkID string, logf func(string, ...any)) *childSupervisor {
 	if bin == "" {
 		bin = "nebula"
 	}
@@ -98,7 +100,8 @@ func newChildSupervisor(bin, configPath, dir, instanceID string, logf func(strin
 		logf = logToStderr
 	}
 	return &childSupervisor{
-		bin: bin, configPath: configPath, dir: dir, instanceID: instanceID, logf: logf,
+		bin: bin, configPath: configPath, dir: dir, instanceID: instanceID,
+		bindingID: bindingID, networkID: networkID, logf: logf,
 		restartMin: time.Second, restartMax: 30 * time.Second, stableAfter: 10 * time.Second,
 	}
 }
@@ -174,7 +177,8 @@ func (s *childSupervisor) Close(ctx context.Context) error {
 func (s *childSupervisor) launchLocked() {
 	cmd := exec.Command(s.bin, "-config", s.configPath)
 	cmd.Dir = s.dir
-	cmd.Env = append(os.Environ(), "FNL_INSTANCE="+s.instanceID, "FNL_DIR="+s.dir, "FNL_CONFIG="+s.configPath)
+	cmd.Env = append(os.Environ(), "FNL_INSTANCE="+s.instanceID, "FNL_DIR="+s.dir, "FNL_CONFIG="+s.configPath,
+		"FNL_BINDING="+s.bindingID, "FNL_NETWORK="+s.networkID)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -249,15 +253,19 @@ func nextRestartDelay(prev, min, max time.Duration) time.Duration {
 	return next
 }
 
-// ensureChild lazily creates the child supervisor for this instance.
-func (i *Instance) ensureChild() *childSupervisor {
+// ensureChild lazily creates the child supervisor for one binding.
+func (i *Instance) ensureChild(binding *ProviderBinding) *childSupervisor {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.child == nil {
-		i.child = newChildSupervisor(i.cfg.NebulaBin, filepath.Join(i.paths.ConfigDir, "config.yml"),
-			i.paths.Dir, i.state.InstanceID, i.logf)
+	if i.children == nil {
+		i.children = map[string]*childSupervisor{}
 	}
-	return i.child
+	if i.children[binding.ID] == nil {
+		i.children[binding.ID] = newChildSupervisor(i.cfg.NebulaBin,
+			filepath.Join(i.bindingDir(binding.ID), "config.yml"), i.paths.Dir,
+			i.state.InstanceID, binding.ID, binding.NetworkID, i.logf)
+	}
+	return i.children[binding.ID]
 }
 
 // warnSystemd reports once that the deployment unit owns Nebula.

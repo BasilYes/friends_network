@@ -122,22 +122,56 @@ func newStack(t *testing.T) *stack {
 	return s
 }
 
+// freePortBlock returns the first port of a contiguous block of n free ports.
+func freePortBlock(t *testing.T, n int) int {
+	t.Helper()
+	for tries := 0; tries < 200; tries++ {
+		base := freePort(t)
+		var lns []net.Listener
+		ok := true
+		for p := base; p < base+n; p++ {
+			ln, err := net.Listen("tcp", fmt.Sprintf(":%d", p))
+			if err != nil {
+				ok = false
+				break
+			}
+			lns = append(lns, ln)
+		}
+		for _, ln := range lns {
+			ln.Close()
+		}
+		if ok {
+			return base
+		}
+	}
+	t.Fatal("no contiguous free port block")
+	return 0
+}
+
 func (s *stack) addLighthouse(t *testing.T) *lighthouse.Instance {
 	t.Helper()
 	claimPort := freePort(t)
-	transferPort := freePort(t)
+	transferPort := freePortBlock(t, 4)
 	ladminPort := freePort(t)
 	ldir := t.TempDir()
 	res, err := lighthouse.Init(lighthouse.InitOptions{
 		Dir: ldir, Name: fmt.Sprintf("lh%d", len(s.lights)+1), PublicHost: "127.0.0.1", ClaimPort: claimPort,
 		ClaimAddr:         fmt.Sprintf("127.0.0.1:%d", claimPort),
 		AdminAddr:         fmt.Sprintf("127.0.0.1:%d", ladminPort),
-		TransferPortStart: transferPort, TransferPortEnd: transferPort, UDPPort: 4242,
+		TransferPortStart: transferPort, TransferPortEnd: transferPort + 3, UDPPortStart: 4242, UDPPortEnd: 4245,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	_ = res
 	inst, err := lighthouse.Open(ldir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// These end-to-end tests exercise the opt-in approval flow; the default
+	// auto-accept path is covered by the lighthouse package tests.
+	inst.Config().ClaimRequireApproval = true
+	link, _, err := inst.MintClaimCode(time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +179,7 @@ func (s *stack) addLighthouse(t *testing.T) *lighthouse.Instance {
 	s.startTracked(func(ctx context.Context) { inst.Run(ctx) })
 	waitPort(t, claimPort)
 	s.lights = append(s.lights, inst)
-	s.claimURLs = append(s.claimURLs, res.ClaimURL)
+	s.claimURLs = append(s.claimURLs, link)
 	return inst
 }
 
@@ -252,6 +286,32 @@ func newAgent(t *testing.T) *agent.Agent {
 	return ag
 }
 
+// stBinding returns the first binding of a status, or nil.
+func stBinding(st lighthouse.Status) *lighthouse.BindingStatus {
+	if len(st.Bindings) == 0 {
+		return nil
+	}
+	return &st.Bindings[0]
+}
+
+// stOnline reports whether any binding's tunnel is connected.
+func stOnline(st lighthouse.Status) bool {
+	for _, b := range st.Bindings {
+		if b.TunnelOnline {
+			return true
+		}
+	}
+	return false
+}
+
+// stCache returns the first binding's cache, or nil.
+func stCache(st lighthouse.State) *lighthouse.Cache {
+	if len(st.Bindings) == 0 {
+		return nil
+	}
+	return st.Bindings[0].Cache
+}
+
 func TestLighthouseOnlyEnrollmentAndObservedActivity(t *testing.T) {
 	s := newStack(t)
 	if _, err := s.provider.CreateNetwork(context.Background(), "family", []string{"admin", "friends"}); err != nil {
@@ -259,7 +319,7 @@ func TestLighthouseOnlyEnrollmentAndObservedActivity(t *testing.T) {
 	}
 	light := s.addLighthouse(t)
 	s.claim(t, "family", light, s.claimURLs[0])
-	waitFor(t, "tunnel online", func() bool { return light.Status().TunnelOnline })
+	waitFor(t, "tunnel online", func() bool { return stOnline(light.Status()) })
 	inv := s.invite(t, "family")
 	if len(inv.TransferEndpoints) != 1 {
 		t.Fatalf("invite endpoints = %d", len(inv.TransferEndpoints))
@@ -280,7 +340,7 @@ func TestLighthouseOnlyEnrollmentAndObservedActivity(t *testing.T) {
 		t.Fatal(err)
 	}
 	deviceKey := signing.PublicKeyHeader(devicePriv.Public().(ed25519.PublicKey))
-	cache := light.State().Cache
+	cache := stCache(light.State())
 	if cache == nil || len(cache.Entries) != 1 {
 		t.Fatalf("cache entries: %+v", cache)
 	}
@@ -312,7 +372,7 @@ func TestOfflineCacheAndEnrollmentRefusal(t *testing.T) {
 	}
 	light := s.addLighthouse(t)
 	s.claim(t, "family", light, s.claimURLs[0])
-	waitFor(t, "tunnel online", func() bool { return light.Status().TunnelOnline })
+	waitFor(t, "tunnel online", func() bool { return stOnline(light.Status()) })
 	inv := s.invite(t, "family")
 	joined, err := s.agent.Join(context.Background(), mustLink(t, inv), joinOptions(inv))
 	if err != nil {
@@ -322,7 +382,7 @@ func TestOfflineCacheAndEnrollmentRefusal(t *testing.T) {
 	// Stop the provider's outbound tunnel and its server.
 	s.providerCancel()
 	s.provider.StopTunnels()
-	waitFor(t, "tunnel offline", func() bool { return !light.Status().TunnelOnline })
+	waitFor(t, "tunnel offline", func() bool { return !stOnline(light.Status()) })
 
 	// Cache reads still work.
 	res := s.agent.Sync(context.Background(), "")
@@ -347,7 +407,7 @@ func TestOfflineCacheAndEnrollmentRefusal(t *testing.T) {
 	s.providerCtx, s.providerCancel = s.startTracked(func(ctx context.Context) {
 		provider.NewServer(s.provider).Run(ctx)
 	})
-	waitFor(t, "tunnel online again", func() bool { return light.Status().TunnelOnline })
+	waitFor(t, "tunnel online again", func() bool { return stOnline(light.Status()) })
 	// The observation recorded during the offline sync is batched at the
 	// lighthouse and delivered once the provider reconnects.
 	waitFor(t, "offline observation delivered", func() bool {
@@ -373,7 +433,7 @@ func TestInviteScopedToDesignatedLighthouse(t *testing.T) {
 	light2 := s.addLighthouse(t)
 	s.claim(t, "family", light1, s.claimURLs[0])
 	s.claim(t, "family", light2, s.claimURLs[1])
-	waitFor(t, "tunnels online", func() bool { return light1.Status().TunnelOnline && light2.Status().TunnelOnline })
+	waitFor(t, "tunnels online", func() bool { return stOnline(light1.Status()) && stOnline(light2.Status()) })
 	inv := s.invite(t, "family")
 	ep := inv.TransferEndpoints[0]
 	var designated, other *lighthouse.Instance
@@ -384,14 +444,14 @@ func TestInviteScopedToDesignatedLighthouse(t *testing.T) {
 	}
 	hash := ids.HashToken(inv.Token)
 	waitFor(t, "designated invite", func() bool {
-		c := designated.State().Cache
+		c := stCache(designated.State())
 		if c == nil {
 			return false
 		}
 		_, ok := c.Invites[hash]
 		return ok
 	})
-	if c := other.State().Cache; c != nil {
+	if c := stCache(other.State()); c != nil {
 		if _, ok := c.Invites[hash]; ok {
 			t.Fatal("non-designated lighthouse received the invite hash")
 		}
@@ -401,7 +461,7 @@ func TestInviteScopedToDesignatedLighthouse(t *testing.T) {
 	alt := *inv
 	alt.TransferEndpoints = []apiv1.TransferEndpoint{{
 		LighthouseID: other.State().InstanceID,
-		Address:      other.Status().Provider.TransferAddress,
+		Address:      stBinding(other.Status()).TransferAddress,
 	}}
 	if _, err := s.agent.Join(context.Background(), mustLink(t, &alt), joinOptions(&alt)); err == nil {
 		t.Fatal("enrollment succeeded through a non-designated lighthouse")
@@ -423,8 +483,8 @@ func TestHostPreambleRequired(t *testing.T) {
 	}
 	light := s.addLighthouse(t)
 	s.claim(t, "family", light, s.claimURLs[0])
-	waitFor(t, "tunnel online", func() bool { return light.Status().TunnelOnline })
-	b := light.Status().Provider
+	waitFor(t, "tunnel online", func() bool { return stOnline(light.Status()) })
+	b := stBinding(light.Status())
 	addr := b.TransferAddress
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
 	auth := apiv1.HostAuth{
@@ -468,8 +528,8 @@ func TestUnknownDeviceAndReplayRejected(t *testing.T) {
 	}
 	light := s.addLighthouse(t)
 	s.claim(t, "family", light, s.claimURLs[0])
-	waitFor(t, "tunnel online", func() bool { return light.Status().TunnelOnline })
-	b := light.Status().Provider
+	waitFor(t, "tunnel online", func() bool { return stOnline(light.Status()) })
+	b := stBinding(light.Status())
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -520,7 +580,7 @@ func TestConcurrentEnrollments(t *testing.T) {
 	}
 	light := s.addLighthouse(t)
 	s.claim(t, "family", light, s.claimURLs[0])
-	waitFor(t, "tunnel online", func() bool { return light.Status().TunnelOnline })
+	waitFor(t, "tunnel online", func() bool { return stOnline(light.Status()) })
 	inv1 := s.invite(t, "family")
 	inv2 := s.invite(t, "family")
 	link1, link2 := mustLink(t, inv1), mustLink(t, inv2)
@@ -545,7 +605,7 @@ func TestConcurrentEnrollments(t *testing.T) {
 		}
 	}
 	waitFor(t, "both host entries", func() bool {
-		c := light.State().Cache
+		c := stCache(light.State())
 		return c != nil && len(c.Entries) == 2
 	})
 }
@@ -557,7 +617,7 @@ func TestProviderPushRenewalAndRevocation(t *testing.T) {
 	}
 	light := s.addLighthouse(t)
 	s.claim(t, "family", light, s.claimURLs[0])
-	waitFor(t, "tunnel online", func() bool { return light.Status().TunnelOnline })
+	waitFor(t, "tunnel online", func() bool { return stOnline(light.Status()) })
 	inv := s.invite(t, "family")
 	result, err := s.agent.Join(context.Background(), mustLink(t, inv), joinOptions(inv))
 	if err != nil {
@@ -585,7 +645,7 @@ func TestProviderPushRenewalAndRevocation(t *testing.T) {
 		t.Fatalf("blocklist = %v", bl)
 	}
 	waitFor(t, "revoked entry removed", func() bool {
-		c := light.State().Cache
+		c := stCache(light.State())
 		return c == nil || len(c.Entries) == 0
 	})
 	res = s.agent.Sync(context.Background(), "")
@@ -660,7 +720,7 @@ func TestClaimCodeRotationInvalidatesPreviousCode(t *testing.T) {
 
 	// The fresh code enrolls the lighthouse end to end.
 	s.claim(t, "family", light, rotated.ClaimURL)
-	waitFor(t, "tunnel online", func() bool { return light.Status().TunnelOnline })
+	waitFor(t, "tunnel online", func() bool { return stOnline(light.Status()) })
 }
 
 // rotateClaimCode rotates a lighthouse's claim code through the admin
@@ -735,8 +795,8 @@ func TestOperatorRejectsClaim(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("claim did not return after rejection")
 	}
-	if st := light.Status(); st.Provider != nil {
-		t.Fatalf("rejected lighthouse is bound: %+v", st.Provider)
+	if st := light.Status(); len(st.Bindings) != 0 {
+		t.Fatalf("rejected lighthouse is bound: %+v", st.Bindings)
 	}
 	// No lighthouse record may exist on the provider side.
 	lhs, err := s.provider.Store().ListLighthouses(context.Background(), net.ID)
@@ -755,7 +815,7 @@ func TestOperatorRejectsClaim(t *testing.T) {
 	// A fresh claim code re-enables claiming end to end.
 	rotated := rotateClaimCode(t, light)
 	s.claim(t, "family", light, rotated)
-	waitFor(t, "tunnel online", func() bool { return light.Status().TunnelOnline })
+	waitFor(t, "tunnel online", func() bool { return stOnline(light.Status()) })
 }
 
 func TestProviderRemoveLighthouseRevokesEndpoint(t *testing.T) {
@@ -765,19 +825,19 @@ func TestProviderRemoveLighthouseRevokesEndpoint(t *testing.T) {
 	}
 	light := s.addLighthouse(t)
 	rec := s.claim(t, "family", light, s.claimURLs[0])
-	waitFor(t, "tunnel online", func() bool { return light.Status().TunnelOnline })
+	waitFor(t, "tunnel online", func() bool { return stOnline(light.Status()) })
 
 	inv := s.invite(t, "family")
 	if _, err := s.agent.Join(context.Background(), mustLink(t, inv), joinOptions(inv)); err != nil {
 		t.Fatal(err)
 	}
-	transfer := light.Status().Provider.TransferAddress
+	transfer := stBinding(light.Status()).TransferAddress
 
 	// Removing the lighthouse revokes it over the live tunnel.
 	if err := s.provider.RemoveLighthouse(context.Background(), rec.ID); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "lighthouse unbound", func() bool { return light.Status().Provider == nil })
+	waitFor(t, "lighthouse unbound", func() bool { return stBinding(light.Status()) == nil })
 	waitFor(t, "transfer port closed", func() bool {
 		c, err := net.DialTimeout("tcp", transfer, 200*time.Millisecond)
 		if err == nil {
@@ -809,15 +869,15 @@ func TestProviderRemoveLighthouseRevokesEndpoint(t *testing.T) {
 	// provider must fall back to the one-shot remote revoke dial.
 	rotated := rotateClaimCode(t, light)
 	rec2 := s.claim(t, "family", light, rotated)
-	waitFor(t, "tunnel online again", func() bool { return light.Status().TunnelOnline })
-	transfer2 := light.Status().Provider.TransferAddress
+	waitFor(t, "tunnel online again", func() bool { return stOnline(light.Status()) })
+	transfer2 := stBinding(light.Status()).TransferAddress
 	s.providerCancel()
 	s.provider.StopTunnels()
-	waitFor(t, "tunnel offline", func() bool { return !light.Status().TunnelOnline })
+	waitFor(t, "tunnel offline", func() bool { return !stOnline(light.Status()) })
 	if err := s.provider.RemoveLighthouse(context.Background(), rec2.ID); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "lighthouse unbound after remote revoke", func() bool { return light.Status().Provider == nil })
+	waitFor(t, "lighthouse unbound after remote revoke", func() bool { return stBinding(light.Status()) == nil })
 	waitFor(t, "transfer port closed after remote revoke", func() bool {
 		c, err := net.DialTimeout("tcp", transfer2, 200*time.Millisecond)
 		if err == nil {
@@ -835,7 +895,7 @@ func TestRevokedInviteStopsEnrollment(t *testing.T) {
 	}
 	light := s.addLighthouse(t)
 	s.claim(t, "family", light, s.claimURLs[0])
-	waitFor(t, "tunnel online", func() bool { return light.Status().TunnelOnline })
+	waitFor(t, "tunnel online", func() bool { return stOnline(light.Status()) })
 
 	res, err := s.provider.CreateInvite(context.Background(), "family", time.Hour, "laptop-x", nil, nil)
 	if err != nil {
@@ -843,7 +903,7 @@ func TestRevokedInviteStopsEnrollment(t *testing.T) {
 	}
 	hash := ids.HashToken(res.Token)
 	waitFor(t, "invite published", func() bool {
-		c := light.State().Cache
+		c := stCache(light.State())
 		if c == nil {
 			return false
 		}
@@ -855,7 +915,7 @@ func TestRevokedInviteStopsEnrollment(t *testing.T) {
 	}
 	// The lighthouse must drop the published hash.
 	waitFor(t, "invite deleted from lighthouse", func() bool {
-		c := light.State().Cache
+		c := stCache(light.State())
 		if c == nil {
 			return false
 		}
@@ -868,7 +928,7 @@ func TestRevokedInviteStopsEnrollment(t *testing.T) {
 		t.Fatal("enrollment succeeded with a revoked invite")
 	}
 	// No host entry was published for the refused device.
-	if c := light.State().Cache; c != nil && len(c.Entries) != 0 {
+	if c := stCache(light.State()); c != nil && len(c.Entries) != 0 {
 		t.Fatalf("refused enrollment published host state: %+v", c.Entries)
 	}
 	// The invite is revoked on the provider, and was not consumed.
@@ -899,4 +959,180 @@ func TestMain(m *testing.M) {
 	// every one of them (and their tickers, tunnels and handlers) exits
 	// before the test binary does.
 	goleak.VerifyTestMain(m)
+}
+
+func TestOneLighthouseServesTwoNetworksForOneProvider(t *testing.T) {
+	s := newStack(t)
+	ctx := context.Background()
+	if _, err := s.provider.CreateNetwork(ctx, "family", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.provider.CreateNetwork(ctx, "friends", nil); err != nil {
+		t.Fatal(err)
+	}
+	light := s.addLighthouse(t)
+
+	s.claim(t, "family", light, s.claimURLs[0])
+	waitFor(t, "first tunnel online", func() bool { return stOnline(light.Status()) })
+
+	rotated := rotateClaimCode(t, light)
+	s.claim(t, "friends", light, rotated)
+	waitFor(t, "two tunnels online", func() bool {
+		n := 0
+		for _, b := range light.Status().Bindings {
+			if b.TunnelOnline {
+				n++
+			}
+		}
+		return n == 2
+	})
+
+	st := light.Status()
+	if len(st.Bindings) != 2 {
+		t.Fatalf("bindings: %+v", st.Bindings)
+	}
+	seenTransfer := map[int]bool{}
+	seenUDP := map[int]bool{}
+	provisioned := 0
+	for _, b := range st.Bindings {
+		if b.ProviderID != s.provider.Provider().ID {
+			t.Fatalf("binding provider = %q", b.ProviderID)
+		}
+		if seenTransfer[b.TransferPort] || seenUDP[b.UDPPort] {
+			t.Fatalf("bindings share ports: %+v", st.Bindings)
+		}
+		seenTransfer[b.TransferPort] = true
+		seenUDP[b.UDPPort] = true
+		if b.Provisioned {
+			provisioned++
+		}
+	}
+	if provisioned != 2 {
+		t.Fatalf("both bindings must be provisioned: %+v", st.Bindings)
+	}
+
+	// One host joins each network; each binding's cache must contain only its
+	// own device.
+	familyInv := s.invite(t, "family")
+	friendsInv := s.invite(t, "friends")
+	familyAgent := newAgent(t)
+	if _, err := familyAgent.Join(ctx, mustLink(t, familyInv), joinOptions(familyInv)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "family cache", func() bool {
+		c := bindingCache(t, light, "family")
+		return c != nil && len(c.Entries) == 1
+	})
+	if c := bindingCache(t, light, "friends"); c != nil && len(c.Entries) != 0 {
+		t.Fatalf("friends cache saw the family host: %+v", c.Entries)
+	}
+	friendsAgent := newAgent(t)
+	if _, err := friendsAgent.Join(ctx, mustLink(t, friendsInv), joinOptions(friendsInv)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "friends cache", func() bool {
+		c := bindingCache(t, light, "friends")
+		return c != nil && len(c.Entries) == 1
+	})
+	familyCache := bindingCache(t, light, "family")
+	friendsCache := bindingCache(t, light, "friends")
+	if len(familyCache.Entries) != 1 || len(friendsCache.Entries) != 1 {
+		t.Fatalf("caches: family=%+v friends=%+v", familyCache.Entries, friendsCache.Entries)
+	}
+	for key := range familyCache.Entries {
+		if _, ok := friendsCache.Entries[key]; ok {
+			t.Fatalf("device %s appears in both bindings", key)
+		}
+	}
+
+	// Provider-initiated revocation is binding-scoped: removing the family
+	// registration leaves the friends tunnel and binding serving.
+	familyRecs, err := s.provider.Store().ListLighthouses(ctx, familyInv.NetworkID)
+	if err != nil || len(familyRecs) != 1 {
+		t.Fatalf("family registrations: %v, %v", familyRecs, err)
+	}
+	if err := s.provider.RemoveLighthouse(ctx, familyRecs[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "family binding revoked", func() bool {
+		for _, b := range light.Status().Bindings {
+			if b.NetworkID == familyInv.NetworkID {
+				return false
+			}
+		}
+		return true
+	})
+	friendsOnline := false
+	for _, b := range light.Status().Bindings {
+		if b.NetworkID == friendsInv.NetworkID && b.TunnelOnline {
+			friendsOnline = true
+		}
+	}
+	if !friendsOnline {
+		t.Fatalf("friends binding lost its tunnel: %+v", light.Status().Bindings)
+	}
+}
+
+// TestDuplicateClaimRevokesTheFreshBinding covers the provider's cleanup when a
+// claim succeeds but the provider already stores a registration for that
+// lighthouse instance and network. The lighthouse has no binding (for example
+// because it lost its state), so the claim creates one; the provider must undo
+// it instead of leaving an orphan.
+func TestDuplicateClaimRevokesTheFreshBinding(t *testing.T) {
+	s := newStack(t)
+	ctx := context.Background()
+	n, err := s.provider.CreateNetwork(ctx, "family", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	light := s.addLighthouse(t)
+	// Auto-accept: this test exercises the provider's post-claim duplicate
+	// check, not the opt-in approval flow.
+	light.Config().ClaimRequireApproval = false
+
+	// A stale registration whose instance ID matches the lighthouse. Its tunnel
+	// address is unreachable, so the reconnect loop never creates a live tunnel;
+	// only ClaimLighthouse opens one, to send the cleanup revoke.
+	stale := provider.LighthouseRecord{
+		ID: "lh_stale", InstanceID: light.State().InstanceID, NetworkID: n.ID,
+		ProviderID: s.provider.Provider().ID, TLSPin: light.State().TLSPin,
+		TunnelAddress:   fmt.Sprintf("127.0.0.1:%d", freePort(t)),
+		TransferAddress: "127.0.0.1:20000", TransferPort: 20000,
+		UnderlayAddress: "127.0.0.1:6001", UDPPort: 6001,
+		IdentityPubKey: "identity", NebulaPubKey: "nebula",
+		Status: "ready", CreatedAt: time.Now(),
+	}
+	if err := s.provider.Store().CreateLighthouse(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+
+	link, _, err := light.MintClaimCode(time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.provider.ClaimLighthouse(ctx, "family", link); err == nil ||
+		!strings.Contains(err.Error(), "already registered") {
+		t.Fatalf("duplicate claim = %v, want already registered", err)
+	}
+	waitFor(t, "fresh binding revoked", func() bool {
+		return len(light.Status().Bindings) == 0
+	})
+	recs, err := s.provider.Store().ListLighthouses(ctx, n.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].ID != stale.ID {
+		t.Fatalf("registrations after duplicate claim: %+v", recs)
+	}
+}
+
+func bindingCache(t *testing.T, light *lighthouse.Instance, networkName string) *lighthouse.Cache {
+	t.Helper()
+	st := light.State()
+	for _, b := range st.Bindings {
+		if b.NetworkName == networkName {
+			return b.Cache
+		}
+	}
+	return nil
 }

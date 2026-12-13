@@ -154,7 +154,7 @@ func TestChildSupervisorStartsReloadsAndStops(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte("test"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := newChildSupervisor(bin, configPath, dir, "lh_test", func(string, ...any) {})
+	s := newChildSupervisor(bin, configPath, dir, "lh_test", "bind_one", "nw_one", func(string, ...any) {})
 	s.stableAfter = time.Hour
 
 	s.Start()
@@ -180,7 +180,7 @@ func TestChildSupervisorReloadStartsWhenNotRunning(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte("test"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := newChildSupervisor(bin, configPath, dir, "lh_test", func(string, ...any) {})
+	s := newChildSupervisor(bin, configPath, dir, "lh_test", "bind_one", "nw_one", func(string, ...any) {})
 	s.stableAfter = time.Hour
 
 	s.Reload()
@@ -200,7 +200,7 @@ func TestChildSupervisorRestartsAfterUnexpectedExit(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte("test"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := newChildSupervisor(bin, configPath, dir, "lh_test", func(string, ...any) {})
+	s := newChildSupervisor(bin, configPath, dir, "lh_test", "bind_one", "nw_one", func(string, ...any) {})
 	s.stableAfter = time.Hour
 
 	s.Start()
@@ -243,19 +243,22 @@ func TestRevokeStopsSupervisedNebula(t *testing.T) {
 	inst.systemd = false
 	bin, events := writeFakeNebula(t, t.TempDir(), true)
 	inst.cfg.NebulaBin = bin
-	inst.state.Provider = &ProviderBinding{ProviderID: "p", NetworkID: "n", TransferPort: freePort(t)}
+	b := &ProviderBinding{ID: "bind_one", ProviderID: "p", NetworkID: "n", TransferPort: freePort(t)}
+	inst.mu.Lock()
+	inst.state.Bindings = []*ProviderBinding{b}
+	inst.mu.Unlock()
 
-	inst.ensureChild().Start()
+	inst.ensureChild(b).Start()
 	waitFor(t, 3*time.Second, func() bool { return eventCount(events(), "start") == 1 })
 
-	if _, err := inst.RevokeProvider(); err != nil {
+	if err := inst.RevokeBinding(b.ID); err != nil {
 		t.Fatal(err)
 	}
 	if eventCount(events(), "term") != 1 {
 		t.Fatalf("supervised child was not stopped by revocation: %v", events())
 	}
-	if inst.Status().Provider != nil {
-		t.Fatal("provider association was not removed")
+	if len(inst.Status().Bindings) != 0 {
+		t.Fatal("binding was not removed")
 	}
 }
 
@@ -268,8 +271,10 @@ func TestCancelStopsSupervisedNebula(t *testing.T) {
 	}
 	inst.systemd = false
 	inst.cfg.NebulaBin = bin
-	inst.state.Provider = &ProviderBinding{ProviderID: "p", NetworkID: "n", TransferPort: freePort(t)}
-	inst.state.Provisioned = true
+	b := &ProviderBinding{ID: "bind_one", ProviderID: "p", NetworkID: "n", TransferPort: freePort(t), Provisioned: true}
+	inst.mu.Lock()
+	inst.state.Bindings = []*ProviderBinding{b}
+	inst.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

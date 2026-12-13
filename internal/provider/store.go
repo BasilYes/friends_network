@@ -108,7 +108,11 @@ type Host struct {
 
 // LighthouseRecord is a claimed lighthouse.
 type LighthouseRecord struct {
+	// ID is the provider-local registration key. InstanceID is the stable
+	// lighthouse instance identifier and is the identity used on the wire:
+	// transfer endpoints, host state, and host-authentication audiences.
 	ID              string
+	InstanceID      string
 	NetworkID       string
 	ProviderID      string
 	IdentityPubKey  string
@@ -603,9 +607,12 @@ func (s *Store) RevokeHost(ctx context.Context, hostID string) error {
 // CreateLighthouse inserts a lighthouse record.
 func (s *Store) CreateLighthouse(ctx context.Context, l LighthouseRecord) error {
 	ips := l.OverlayIPs()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO lighthouses(id,network_id,provider_id,identity_pubkey,tls_pin,tunnel_address,transfer_port,transfer_address,
+	if l.InstanceID == "" {
+		l.InstanceID = l.ID
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO lighthouses(id,instance_id,network_id,provider_id,identity_pubkey,tls_pin,tunnel_address,transfer_port,transfer_address,
 		underlay_address,udp_port,nebula_pubkey,cert_pem,nebula_ip,addresses_json,groups_json,status,last_seen,created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, l.ID, l.NetworkID, l.ProviderID, l.IdentityPubKey, l.TLSPin, l.TunnelAddress, l.TransferPort,
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, l.ID, l.InstanceID, l.NetworkID, l.ProviderID, l.IdentityPubKey, l.TLSPin, l.TunnelAddress, l.TransferPort,
 		l.TransferAddress, l.UnderlayAddress, l.UDPPort, l.NebulaPubKey, l.CertPEM, firstIP(ips), jsonList(ips), jsonList(l.Groups), l.Status, unix(l.LastSeen), unix(l.CreatedAt))
 	if err != nil {
 		return err
@@ -614,19 +621,22 @@ func (s *Store) CreateLighthouse(ctx context.Context, l LighthouseRecord) error 
 	return err
 }
 
-const lhCols = `id,network_id,provider_id,identity_pubkey,tls_pin,tunnel_address,transfer_port,transfer_address,underlay_address,udp_port,
+const lhCols = `id,instance_id,network_id,provider_id,identity_pubkey,tls_pin,tunnel_address,transfer_port,transfer_address,underlay_address,udp_port,
 	nebula_pubkey,cert_pem,nebula_ip,addresses_json,groups_json,status,last_seen,created_at`
 
 func scanLighthouse(row interface{ Scan(...any) error }) (*LighthouseRecord, error) {
 	var l LighthouseRecord
 	var groups, addresses string
 	var seen, created int64
-	if err := row.Scan(&l.ID, &l.NetworkID, &l.ProviderID, &l.IdentityPubKey, &l.TLSPin, &l.TunnelAddress, &l.TransferPort, &l.TransferAddress,
+	if err := row.Scan(&l.ID, &l.InstanceID, &l.NetworkID, &l.ProviderID, &l.IdentityPubKey, &l.TLSPin, &l.TunnelAddress, &l.TransferPort, &l.TransferAddress,
 		&l.UnderlayAddress, &l.UDPPort, &l.NebulaPubKey, &l.CertPEM, &l.NebulaIP, &addresses, &groups, &l.Status, &seen, &created); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
+	}
+	if l.InstanceID == "" {
+		l.InstanceID = l.ID
 	}
 	l.NebulaIPs = parseList(addresses)
 	if len(l.NebulaIPs) == 0 && l.NebulaIP != "" {
@@ -709,7 +719,7 @@ func (s *Store) DeleteLighthouse(ctx context.Context, id string) error {
 
 // TransferEndpoints returns the advertised endpoints for a network.
 func (s *Store) TransferEndpoints(ctx context.Context, networkID string) ([]apiv1.TransferEndpoint, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT l.id,te.address,COALESCE(l.underlay_address,'') FROM transfer_endpoints te
+	rows, err := s.db.QueryContext(ctx, `SELECT l.instance_id,te.address,COALESCE(l.underlay_address,'') FROM transfer_endpoints te
 		JOIN lighthouses l ON l.id=te.lighthouse_id WHERE l.network_id=? ORDER BY te.priority, l.transfer_port`, networkID)
 	if err != nil {
 		return nil, err

@@ -642,12 +642,13 @@ func cmdLighthouse(args []string) error {
 			return err
 		}
 		defer svc.Close()
-		fmt.Println("connecting to lighthouse and waiting for operator confirmation...")
+		fmt.Println("claiming lighthouse...")
 		lh, err := svc.ClaimLighthouse(context.Background(), *network, fs.Arg(0))
 		if err != nil {
 			return err
 		}
-		fmt.Printf("lighthouse claimed\n  id:       %s\n  endpoint: %s\n  underlay: %s\n  status:   %s\n", lh.ID, lh.TransferAddress, lh.UnderlayAddress, lh.Status)
+		fmt.Printf("lighthouse claimed\n  registration id: %s\n  instance id:     %s\n  endpoint:        %s\n  underlay:        %s\n  status:          %s\n",
+			lh.ID, lh.InstanceID, lh.TransferAddress, lh.UnderlayAddress, lh.Status)
 		return nil
 	case "ls":
 		fs := flag.NewFlagSet("lighthouse ls", flag.ContinueOnError)
@@ -674,7 +675,7 @@ func cmdLighthouse(args []string) error {
 			return err
 		}
 		for _, l := range lhs {
-			fmt.Printf("%s\t%s\t%s\t%s\t%s\n", l.ID, l.NetworkID, l.TransferAddress, l.UnderlayAddress, l.Status)
+			fmt.Printf("%s\tinstance=%s\t%s\t%s\t%s\t%s\n", l.ID, l.InstanceID, l.NetworkID, l.TransferAddress, l.UnderlayAddress, l.Status)
 		}
 		return nil
 	case "status":

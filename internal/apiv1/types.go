@@ -386,6 +386,11 @@ const (
 	TunnelControlObserve   = "host_observed"
 )
 
+// HeaderTunnelNetwork identifies the network binding a provider tunnel serves.
+// HTTP/2 CONNECT requests cannot carry a query string, so the selector travels
+// in a request header.
+const HeaderTunnelNetwork = "X-Friendsnet-Network"
+
 // TunnelControl wraps a control message carried inside the provider tunnel.
 type TunnelControl struct {
 	Type      string            `json:"type"`

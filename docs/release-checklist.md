@@ -10,9 +10,19 @@
       provider.
 - [x] Migrations are tested up and down; a backup/restore round trip preserves
       networks, CAs, hosts, and lighthouse registrations.
-- [x] Claim/transfer limits are exercised (single-use code, transfer port
-      conflict, connection close when provider offline, claim rate limit,
-      pending-claim limit, transfer connection limit).
+- [x] Claim/transfer limits are exercised (manual single-use code with TTL,
+      auto-accept and approval modes, duplicate-network rejection, transfer port
+      conflict, UDP range exhaustion, connection close when provider offline,
+      claim rate limit, pending-claim limit, transfer connection limit).
+- [x] One lighthouse instance serves two networks for one provider: both bindings
+      provision, each gets distinct transfer/UDP ports, and each cache serves only
+      its own state (`go test ./internal/integration`).
+- [x] `fnl init` prints no claim URL; the operator mints one with
+      `fnl claim code [--ttl]`. `fnl revoke` targets one binding and never mints
+      a replacement URL.
+- [x] A legacy single-binding lighthouse state and provider registration migrate
+      automatically; rollback to an older binary requires the matching state or
+      database backup.
 - [x] Documentation examples parse (`go test ./docs`).
 - [x] `scripts/smoke.sh` exercises the provider, lighthouse, invite, join, sync,
       and exposure CLI paths against temporary directories and passes
@@ -54,5 +64,8 @@
   new trusted distribution.
 - The lighthouse can deny service or observe metadata; provider-signed,
   host-encrypted envelopes prevent it from reading or forging host state.
+- A lighthouse state file and provider database written by this version use the
+  binding model and distinct registration/instance IDs. Older binaries cannot
+  read them safely; roll back with the pre-upgrade backups.
 - A compromised provider can mint certificates for its own network; a compromised
   device exposes its memberships.

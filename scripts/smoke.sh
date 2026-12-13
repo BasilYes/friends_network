@@ -37,7 +37,8 @@ JSON
 
 "$BIN/fnl" init --dir "$FNL" --name lh1 --public-host 127.0.0.1 \
   --claim-addr "127.0.0.1:$LA" --admin-addr "127.0.0.1:$PC" \
-  --claim-port "$LA" --transfer-start "$TP" --transfer-end "$TP" --udp-port "$UDP" \
+  --claim-port "$LA" --transfer-start "$TP" --transfer-end "$TP" \
+  --udp-port-start "$UDP" --udp-port-end "$UDP" \
   --yes --no-service > "$ROOT/fnl-init.txt"
 "$BIN/fnl" serve --dir "$FNL" > "$ROOT/fnl.log" 2>&1 & LF=$!
 
@@ -47,22 +48,10 @@ for _ in $(seq 1 100); do
 done
 
 "$BIN/fnd" network create --dir "$FND" --name family --groups admin,friends >/dev/null
-CLAIM_URL=$(grep -o 'friendsnet-lighthouse://[^ ]*' "$ROOT/fnl-init.txt")
+CLAIM_URL=$("$BIN/fnl" claim code --dir "$FNL" | grep -o 'friendsnet-lighthouse://[^ ]*')
+[ -n "$CLAIM_URL" ] || { echo "no claim URL"; cat "$ROOT/fnl.log"; exit 1; }
 
-"$BIN/fnd" lighthouse claim --dir "$FND" --network family "$CLAIM_URL" > "$ROOT/claim.txt" 2>&1 & CF=$!
-CLAIM_ID=""
-for _ in $(seq 1 200); do
-  OUT=$("$BIN/fnl" claim ls --dir "$FNL" 2>/dev/null || true)
-  case "$OUT" in
-    ""|"no pending claims"*) ;;
-    *) CLAIM_ID=$(printf '%s\n' "$OUT" | awk 'NR==1{print $1}');;
-  esac
-  [ -n "$CLAIM_ID" ] && break
-  sleep 0.05
-done
-[ -n "$CLAIM_ID" ] || { echo "no pending claim"; cat "$ROOT/fnl.log"; exit 1; }
-"$BIN/fnl" claim accept --dir "$FNL" "$CLAIM_ID" >/dev/null
-wait "$CF"
+"$BIN/fnd" lighthouse claim --dir "$FND" --network family "$CLAIM_URL" > "$ROOT/claim.txt" 2>&1
 # The claim CLI's tunnel is short-lived and dies with the process. Let it
 # drain, then wait for the long-running `fnd serve` to reconnect its tunnel
 # before inviting devices: enrollment relays through that tunnel, and the

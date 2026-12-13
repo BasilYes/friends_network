@@ -108,8 +108,9 @@ func TestInitInteractivePrompts(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	dir := t.TempDir()
-	// name default, public host, then the four default ports.
-	input := "\n127.0.0.1\n\n\n\n\n"
+	// name default, public host, claim port, transfer start/end, and the UDP
+	// range start/end defaults.
+	input := "\n127.0.0.1\n\n\n\n\n\n"
 	if err := runInit([]string{"--dir", dir, "--no-service"}, strings.NewReader(input), &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
@@ -244,5 +245,205 @@ func TestInitServiceRefusesUnitCollision(t *testing.T) {
 	}
 	if lighthouse.Exists(dir) {
 		t.Fatal("collision created lighthouse state before failing")
+	}
+}
+
+// adminRecorder is a fake lighthouse admin endpoint that records requests.
+type adminRecorder struct {
+	paths []string
+	query []string
+}
+
+func (a *adminRecorder) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.paths = append(a.paths, r.URL.Path)
+		a.query = append(a.query, r.URL.RawQuery)
+		switch r.URL.Path {
+		case "/claims":
+			_, _ = w.Write([]byte(`[]`))
+		case "/claim-code":
+			_, _ = w.Write([]byte(`{"claim_url":"fnl://claim","expires_at":"2026-12-12T22:00:00Z"}`))
+		default:
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		}
+	})
+}
+
+func newAdminRecorder(t *testing.T) (*adminRecorder, string) {
+	t.Helper()
+	rec := &adminRecorder{}
+	srv := httptest.NewServer(rec.handler())
+	t.Cleanup(srv.Close)
+	return rec, writeLighthouseConfig(t, strings.TrimPrefix(srv.URL, "http://"))
+}
+
+func TestClaimCodeCommandUsesTTL(t *testing.T) {
+	rec, dir := newAdminRecorder(t)
+	if err := cmdClaim([]string{"code", "--dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.paths) != 1 || rec.paths[0] != "/claim-code" {
+		t.Fatalf("paths = %v", rec.paths)
+	}
+	if !strings.Contains(rec.query[0], "ttl=1h0m0s") {
+		t.Fatalf("default ttl query = %q", rec.query[0])
+	}
+	if err := cmdClaim([]string{"code", "--dir", dir, "--ttl", "15m"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rec.query[1], "ttl=15m0s") {
+		t.Fatalf("custom ttl query = %q", rec.query[1])
+	}
+	if err := cmdClaim([]string{"code", "--dir", dir, "--ttl", "bogus"}); err == nil {
+		t.Fatal("invalid ttl accepted")
+	}
+	if err := run([]string{"claim-code"}); err == nil {
+		t.Fatal("removed claim-code command is still dispatched")
+	}
+}
+
+func TestRevokeTargetsBinding(t *testing.T) {
+	rec, dir := newAdminRecorder(t)
+	for _, args := range [][]string{
+		{"--dir", dir, "--id", "bind_a"},
+		{"--dir", dir, "--network", "family"},
+		{"--dir", dir, "--all"},
+		{"--dir", dir},
+	} {
+		if err := cmdRevoke(args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(rec.query) != 4 {
+		t.Fatalf("queries = %v", rec.query)
+	}
+	if !strings.Contains(rec.query[0], "id=bind_a") {
+		t.Fatalf("id query = %q", rec.query[0])
+	}
+	if !strings.Contains(rec.query[1], "network=family") {
+		t.Fatalf("network query = %q", rec.query[1])
+	}
+	if !strings.Contains(rec.query[2], "all=1") {
+		t.Fatalf("all query = %q", rec.query[2])
+	}
+	if rec.query[3] != "" {
+		t.Fatalf("bare revoke query = %q", rec.query[3])
+	}
+}
+
+func TestInitUDPPortAlias(t *testing.T) {
+	var out, errOut bytes.Buffer
+	dir := t.TempDir()
+	if err := runInit([]string{"--dir", dir, "--public-host", "127.0.0.1", "--yes", "--no-service", "--udp-port", "5555"},
+		strings.NewReader(""), &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := lighthouse.LoadConfig(lighthouse.Layout(dir).ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.UDPPortStart != 5555 || cfg.UDPPortEnd != 5555 {
+		t.Fatalf("alias range = %d-%d", cfg.UDPPortStart, cfg.UDPPortEnd)
+	}
+	if err := runInit([]string{"--dir", t.TempDir(), "--public-host", "127.0.0.1", "--yes", "--no-service",
+		"--udp-port", "5555", "--udp-port-start", "6001"}, strings.NewReader(""), &out, &errOut); err == nil {
+		t.Fatal("conflicting udp port flags accepted")
+	}
+}
+
+func TestInitUDPRangeSingleFlagCollapsesToPort(t *testing.T) {
+	cases := []struct {
+		name      string
+		args      []string
+		wantStart int
+		wantEnd   int
+	}{
+		{"start only", []string{"--udp-port-start", "7000"}, 7000, 7000},
+		{"end only", []string{"--udp-port-end", "7016"}, 7016, 7016},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			dir := t.TempDir()
+			args := append([]string{"--dir", dir, "--public-host", "127.0.0.1", "--yes", "--no-service"}, tc.args...)
+			if err := runInit(args, strings.NewReader(""), &out, &errOut); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := lighthouse.LoadConfig(lighthouse.Layout(dir).ConfigPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.UDPPortStart != tc.wantStart || cfg.UDPPortEnd != tc.wantEnd {
+				t.Fatalf("range = %d-%d, want %d-%d", cfg.UDPPortStart, cfg.UDPPortEnd, tc.wantStart, tc.wantEnd)
+			}
+		})
+	}
+}
+
+func TestInitOutputsNoClaimURL(t *testing.T) {
+	var out, errOut bytes.Buffer
+	dir := t.TempDir()
+	if err := runInit([]string{"--dir", dir, "--public-host", "127.0.0.1", "--yes", "--no-service"},
+		strings.NewReader(""), &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	if strings.Contains(text, "fnl://claim") || strings.Contains(text, "Claim URL (single use") {
+		t.Fatalf("init printed a claim URL:\n%s", text)
+	}
+	if !strings.Contains(text, "fnl claim code") {
+		t.Fatalf("init does not point at the manual claim command:\n%s", text)
+	}
+}
+
+func captureStdout(t *testing.T, fn func() error) string {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	ferr := fn()
+	w.Close()
+	os.Stdout = old
+	b, _ := io.ReadAll(r)
+	if ferr != nil {
+		t.Fatal(ferr)
+	}
+	return string(b)
+}
+
+func TestStatusListsBindingsAndGuidance(t *testing.T) {
+	status := `{"instance_id":"lh","name":"lh1","public_host":"127.0.0.1",` +
+		`"udp_port_start":6001,"udp_port_end":6016,"claim_ready":false,` +
+		`"claim_require_approval":true,"bindings":[],"pending_claims":[]}`
+	var response string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(response))
+	}))
+	defer srv.Close()
+	dir := writeLighthouseConfig(t, strings.TrimPrefix(srv.URL, "http://"))
+
+	response = status
+	out := captureStdout(t, func() error { return cmdStatus([]string{"--dir", dir}) })
+	if !strings.Contains(out, "bindings: none; run `fnl claim code`") {
+		t.Fatalf("missing no-provider guidance:\n%s", out)
+	}
+	if !strings.Contains(out, "udp range: 6001-6016") || !strings.Contains(out, "claim approval: required") {
+		t.Fatalf("status output:\n%s", out)
+	}
+
+	response = `{"instance_id":"lh","name":"lh1","public_host":"127.0.0.1",` +
+		`"udp_port_start":6001,"udp_port_end":6016,"claim_ready":true,` +
+		`"claim_expiry":"2026-12-12T22:00:00Z","bindings":[` +
+		`{"id":"bind_one","provider_id":"pr","provider_name":"Alice","network_id":"nw","network_name":"family",` +
+		`"control_plane_fingerprint":"fp","transfer_port":20000,"transfer_address":"lh:20000","udp_port":6001,` +
+		`"tunnel_online":true,"provisioned":true,"last_provision":"2026-12-12T21:00:00Z"}],"pending_claims":[]}`
+	out = captureStdout(t, func() error { return cmdStatus([]string{"--dir", dir}) })
+	for _, want := range []string{"binding: bind_one provider=Alice (pr) network=family", "udp: 6001", "tunnel online: true"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("status output misses %q:\n%s", want, out)
+		}
 	}
 }

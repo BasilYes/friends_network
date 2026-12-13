@@ -162,7 +162,8 @@ log "initialize identities (one-off containers as the host user)"
 dc run --rm --no-deps --user "$E2E_UID:$E2E_GID" lh fnl init \
   --dir /state/lighthouse --name lh --public-host lh \
   --claim-addr 0.0.0.0:9443 --admin-addr 127.0.0.1:9444 \
-  --claim-port 9443 --transfer-start 20000 --transfer-end 20000 --udp-port 4242 \
+  --claim-port 9443 --transfer-start 20000 --transfer-end 20000 \
+  --udp-port-start 4242 --udp-port-end 4245 \
   --yes --no-service >"$E2E_ROOT/lh.claim" 2>"$E2E_ROOT/lh.init.log" \
   || die "lighthouse init failed: $(cat "$E2E_ROOT/lh.init.log")"
 dc run --rm --no-deps --user "$E2E_UID:$E2E_GID" prov fnd init \
@@ -197,31 +198,14 @@ log "create network, claim lighthouse, enroll two devices"
 net_out=$(in_c prov fnd network create --dir /state/provider --name family --groups admin,friends)
 assert_contains "$net_out" "network family created" "provider created the network"
 
-CLAIM=$(grep -m1 '^friendsnet-lighthouse://' "$E2E_ROOT/lh.claim") || die "no claim URL"
-(in_c prov fnd lighthouse claim --dir /state/provider --network family "$CLAIM") \
-  >"$E2E_ROOT/claim.log" 2>&1 &
-claim_pid=$!
-claim_id=""
-for _ in $(seq 1 200); do
-  if ! kill -0 "$claim_pid" 2>/dev/null; then
-    wait "$claim_pid" || true
-    die "claim exited early: $(cat "$E2E_ROOT/claim.log")"
-  fi
-  out=$(in_c lh fnl claim ls --dir /state/lighthouse 2>/dev/null || true)
-  if [[ -n $out && $out != *"no pending claims"* ]]; then
-    claim_id=$(printf '%s\n' "$out" | awk 'NR==1{print $1}')
-    break
-  fi
-  sleep 0.1
-done
-[[ -n $claim_id ]] || { kill "$claim_pid" 2>/dev/null || true; die "claim never became pending"; }
-in_c lh fnl claim accept --dir /state/lighthouse "$claim_id" >/dev/null \
-  || die "claim approval failed"
-wait "$claim_pid" || die "claim failed: $(cat "$E2E_ROOT/claim.log")"
+CLAIM=$(in_c lh sh -c 'fnl claim code --dir /state/lighthouse' | grep -o 'friendsnet-lighthouse://[^ ]*' | head -1) || true
+[[ -n $CLAIM ]] || die "lighthouse did not mint a claim URL"
+in_c prov fnd lighthouse claim --dir /state/provider --network family "$CLAIM" \
+  >"$E2E_ROOT/claim.log" 2>&1 || die "claim failed: $(cat "$E2E_ROOT/claim.log")"
 ok "lighthouse claimed and provisioned"
 
 wait_for "lighthouse Nebula process is running" \
-  in_c lh sh -c 'pid=$(cat /state/lighthouse/nebula.pid 2>/dev/null) && kill -0 "$pid"'
+  in_c lh sh -c 'pid=$(cat /state/lighthouse/nebula-*.pid 2>/dev/null | head -n1) && kill -0 "$pid"'
 # The claim CLI uses its own short-lived tunnel. Wait for the long-running
 # `fnd serve` process to re-establish the transfer tunnel before enrolling.
 wait_for "long-running provider tunnel is online" \

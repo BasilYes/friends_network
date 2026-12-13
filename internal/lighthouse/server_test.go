@@ -11,12 +11,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/basilyes/friends_network/internal/apiv1"
 	"github.com/basilyes/friends_network/internal/claimurl"
+	"github.com/basilyes/friends_network/internal/ids"
 	"github.com/basilyes/friends_network/internal/pki"
 	"github.com/basilyes/friends_network/internal/tunnel"
 	"golang.org/x/net/http2"
@@ -97,8 +100,8 @@ func decodeErr(t *testing.T, w *httptest.ResponseRecorder) apiv1.ErrorResponse {
 
 func TestHandleClaimGuards(t *testing.T) {
 	cert, _ := testClientCert(t)
-	baseReq := func(res *InitResult) apiv1.ClaimRequest {
-		return apiv1.ClaimRequest{APIVersion: apiv1.Version, Code: res.ClaimCode,
+	baseReq := func(code string) apiv1.ClaimRequest {
+		return apiv1.ClaimRequest{APIVersion: apiv1.Version, Code: code,
 			ProviderID: "pr_guards", ProviderName: "Alice", NetworkID: "nw_guards", NetworkName: "family"}
 	}
 	cases := []struct {
@@ -107,7 +110,7 @@ func TestHandleClaimGuards(t *testing.T) {
 		method     string
 		rawBody    string
 		mutate     func(*apiv1.ClaimRequest)
-		prepare    func(*Instance, *InitResult)
+		prepare    func(*Instance, string)
 		wantStatus int
 		wantCode   string
 		wantMsg    string
@@ -135,13 +138,17 @@ func TestHandleClaimGuards(t *testing.T) {
 			wantStatus: 400, wantCode: apiv1.CodeIncompatibleVersion,
 		},
 		{
-			name:       "already claimed",
-			prepare:    func(i *Instance, _ *InitResult) { i.state.Provider = &ProviderBinding{} },
-			wantStatus: 409, wantCode: apiv1.CodeConflict, wantMsg: "lighthouse is already claimed",
+			name: "duplicate network",
+			prepare: func(i *Instance, _ string) {
+				i.mu.Lock()
+				i.state.Bindings = append(i.state.Bindings, &ProviderBinding{ID: "bind_existing", ProviderID: "pr_other", NetworkID: "nw_guards"})
+				i.mu.Unlock()
+			},
+			wantStatus: 409, wantCode: apiv1.CodeConflict, wantMsg: "already bound",
 		},
 		{
 			name:       "no active claim code",
-			prepare:    func(i *Instance, _ *InitResult) { i.state.ClaimCodeHash = "" },
+			prepare:    func(i *Instance, _ string) { i.state.ClaimCodeHash = "" },
 			wantStatus: 403, wantCode: apiv1.CodeForbidden, wantMsg: "no claim code is active",
 		},
 		{
@@ -151,12 +158,13 @@ func TestHandleClaimGuards(t *testing.T) {
 		},
 		{
 			name:       "expired claim code",
-			prepare:    func(i *Instance, _ *InitResult) { i.state.ClaimCodeExpiry = time.Now().Add(-time.Minute) },
+			prepare:    func(i *Instance, _ string) { i.state.ClaimCodeExpiry = time.Now().Add(-time.Minute) },
 			wantStatus: 410, wantCode: apiv1.CodeExpired, wantMsg: "claim code expired",
 		},
 		{
 			name: "pending claim limit",
-			prepare: func(i *Instance, _ *InitResult) {
+			prepare: func(i *Instance, _ string) {
+				i.cfg.ClaimRequireApproval = true
 				i.cfg.MaxPendingClaims = 2
 				i.pending["a"] = &pendingClaim{}
 				i.pending["b"] = &pendingClaim{}
@@ -165,7 +173,7 @@ func TestHandleClaimGuards(t *testing.T) {
 		},
 		{
 			name: "claim rate limited",
-			prepare: func(i *Instance, _ *InitResult) {
+			prepare: func(i *Instance, _ string) {
 				i.cfg.ClaimRateLimit = 1
 				i.cfg.ClaimRateWindowSeconds = 60
 				i.limiter.allow("claim:127.0.0.1", 1, time.Minute)
@@ -175,16 +183,17 @@ func TestHandleClaimGuards(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, res := initInstance(t)
+			dir, _ := initInstance(t)
 			inst, err := Open(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer inst.Close()
+			code, _ := mintCode(t, inst)
 			if tc.prepare != nil {
-				tc.prepare(inst, res)
+				tc.prepare(inst, code)
 			}
-			req := baseReq(res)
+			req := baseReq(code)
 			if tc.mutate != nil {
 				tc.mutate(&req)
 			}
@@ -209,13 +218,107 @@ func TestHandleClaimGuards(t *testing.T) {
 	}
 }
 
-func TestClaimRejectFlow(t *testing.T) {
-	dir, res := initInstance(t)
+func TestClaimAutoAcceptFlow(t *testing.T) {
+	dir, _ := initInstance(t)
 	inst, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer inst.Close()
+	code, _ := mintCode(t, inst)
+	cert, fp := testClientCert(t)
+
+	req := apiv1.ClaimRequest{APIVersion: apiv1.Version, Code: code,
+		ProviderID: "pr_auto", ProviderName: "Alice", NetworkID: "nw_auto", NetworkName: "family"}
+	w := doClaim(t, inst, cert, "", "", &req)
+	if w.Code != 200 {
+		t.Fatalf("claim: %d %s", w.Code, w.Body.String())
+	}
+	var cr apiv1.ClaimResponse
+	if err := apiv1.DecodeStrictBytes(w.Body.Bytes(), &cr); err != nil {
+		t.Fatal(err)
+	}
+	if cr.Status != apiv1.ClaimStatusApproved || cr.LighthouseID != inst.State().InstanceID {
+		t.Fatalf("%+v", cr)
+	}
+	if cr.TransferEndpoint == nil || cr.UDPPort != 4242 {
+		t.Fatalf("claim response: %+v", cr)
+	}
+	wantUnderlay := net.JoinHostPort(inst.cfg.PublicHost, "4242")
+	if cr.Underlay != wantUnderlay || cr.TransferEndpoint.NebulaUnderlay != wantUnderlay {
+		t.Fatalf("underlay = %q", cr.Underlay)
+	}
+	st := inst.State()
+	if len(st.Bindings) != 1 {
+		t.Fatalf("bindings: %+v", st.Bindings)
+	}
+	b := st.Bindings[0]
+	if b.ProviderID != "pr_auto" || b.ControlPlaneFingerprint != fp || b.UDPPort != 4242 || b.TransferPort != inst.cfg.TransferPortStart {
+		t.Fatalf("binding: %+v", b)
+	}
+	if st.ClaimCodeHash != "" {
+		t.Fatal("claim code survived an auto-accepted claim")
+	}
+	// The allocated transfer port is serving.
+	c, err := net.DialTimeout("tcp", b.TransferAddress, 500*time.Millisecond)
+	if err != nil {
+		t.Fatalf("transfer port not listening: %v", err)
+	}
+	c.Close()
+	// The code is single use.
+	w2 := doClaim(t, inst, cert, "", "", &req)
+	if w2.Code != 403 {
+		t.Fatalf("reused code: %d %s", w2.Code, w2.Body.String())
+	}
+}
+
+func TestClaimCodeTTL(t *testing.T) {
+	dir, _ := initInstance(t)
+	inst, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Close()
+	link, _, err := inst.MintClaimCode(30 * time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cu, err := claimurl.Parse(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := inst.State()
+	if st.ClaimCodeHash != ids.HashToken(cu.Code) {
+		t.Fatal("claim code hash not stored")
+	}
+	if d := time.Until(st.ClaimCodeExpiry); d < 29*time.Minute || d > 31*time.Minute {
+		t.Fatalf("expiry = %s", d)
+	}
+	// Rotating invalidates the previous code.
+	link2, _, err := inst.MintClaimCode(time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cu2, _ := claimurl.Parse(link2)
+	if cu2.Code == cu.Code {
+		t.Fatal("rotation reused the code")
+	}
+	cert, _ := testClientCert(t)
+	oldReq := apiv1.ClaimRequest{APIVersion: apiv1.Version, Code: cu.Code, ProviderID: "pr_old", NetworkID: "nw_old"}
+	if w := doClaim(t, inst, cert, "", "", &oldReq); w.Code != 403 {
+		t.Fatalf("rotated-out code: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestClaimRejectFlow(t *testing.T) {
+	dir, _ := initInstance(t)
+	inst, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Close()
+	inst.cfg.ClaimRequireApproval = true
+	code, _ := mintCode(t, inst)
 	admin := http.NewServeMux()
 	inst.adminRoutes(admin)
 	cert, _ := testClientCert(t)
@@ -226,7 +329,7 @@ func TestClaimRejectFlow(t *testing.T) {
 	}
 
 	// A provider presents the claim code; the claim parks as pending.
-	req := apiv1.ClaimRequest{APIVersion: apiv1.Version, Code: res.ClaimCode,
+	req := apiv1.ClaimRequest{APIVersion: apiv1.Version, Code: code,
 		ProviderID: "pr_reject", ProviderName: "Alice", NetworkID: "nw_reject", NetworkName: "family"}
 	out := make(chan *httptest.ResponseRecorder, 1)
 	startClaim := func(code string) {
@@ -238,7 +341,7 @@ func TestClaimRejectFlow(t *testing.T) {
 			out <- w
 		}()
 	}
-	startClaim(res.ClaimCode)
+	startClaim(code)
 	waitFor(t, 3*time.Second, func() bool { return len(inst.Status().PendingClaims) == 1 })
 	id := inst.Status().PendingClaims[0].ID
 
@@ -280,21 +383,25 @@ func TestClaimRejectFlow(t *testing.T) {
 	}
 
 	// Only a rotated code makes the lighthouse claimable again.
-	w4 := post("/claim-code")
+	w4 := post("/claim-code?ttl=30m")
 	if w4.Code != 200 {
 		t.Fatalf("rotation: %d %s", w4.Code, w4.Body.String())
 	}
 	var rotated struct {
-		ClaimURL string `json:"claim_url"`
+		ClaimURL  string `json:"claim_url"`
+		ExpiresAt string `json:"expires_at"`
 	}
 	if err := json.Unmarshal(w4.Body.Bytes(), &rotated); err != nil {
 		t.Fatal(err)
+	}
+	if rotated.ExpiresAt == "" {
+		t.Fatal("rotation did not report an expiry")
 	}
 	cu, err := claimurl.Parse(rotated.ClaimURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cu.Code == res.ClaimCode {
+	if cu.Code == code {
 		t.Fatal("rotation reused the rejected code")
 	}
 
@@ -309,12 +416,14 @@ func TestClaimRejectFlow(t *testing.T) {
 }
 
 func TestClaimApproveFlow(t *testing.T) {
-	dir, res := initInstance(t)
+	dir, _ := initInstance(t)
 	inst, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer inst.Close()
+	inst.cfg.ClaimRequireApproval = true
+	code, _ := mintCode(t, inst)
 	admin := http.NewServeMux()
 	inst.adminRoutes(admin)
 	cert, fp := testClientCert(t)
@@ -333,7 +442,7 @@ func TestClaimApproveFlow(t *testing.T) {
 		t.Fatalf("accept unknown id: %d %s", w.Code, w.Body.String())
 	}
 
-	req := apiv1.ClaimRequest{APIVersion: apiv1.Version, Code: res.ClaimCode,
+	req := apiv1.ClaimRequest{APIVersion: apiv1.Version, Code: code,
 		ProviderID: "pr_approve", ProviderName: "Alice", NetworkID: "nw_approve", NetworkName: "family"}
 	out := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -358,11 +467,11 @@ func TestClaimApproveFlow(t *testing.T) {
 	if err := apiv1.DecodeStrictBytes(w2.Body.Bytes(), &cr); err != nil {
 		t.Fatal(err)
 	}
-	if cr.Status != apiv1.ClaimStatusApproved || cr.ClaimID != id || cr.LighthouseID != inst.State().InstanceID {
+	if cr.Status != apiv1.ClaimStatusApproved || cr.ClaimID == "" || cr.LighthouseID != inst.State().InstanceID {
 		t.Fatalf("%+v", cr)
 	}
-	if cr.LighthouseIdentityKey == "" || cr.LighthouseNebulaKey == "" {
-		t.Fatalf("response misses lighthouse keys: %+v", cr)
+	if cr.LighthouseIdentityKey == "" || cr.LighthouseNebulaKey == "" || cr.UDPPort != 4242 {
+		t.Fatalf("response misses lighthouse details: %+v", cr)
 	}
 	want := net.JoinHostPort(inst.cfg.PublicHost, fmt.Sprint(inst.cfg.TransferPortStart))
 	if cr.TransferEndpoint == nil || cr.TransferEndpoint.Address != want {
@@ -371,8 +480,8 @@ func TestClaimApproveFlow(t *testing.T) {
 
 	// The binding is live and persisted, and the claim code is spent.
 	st := inst.State()
-	if st.Provider == nil || st.Provider.ProviderID != "pr_approve" || st.Provider.ControlPlaneFingerprint != fp {
-		t.Fatalf("binding: %+v", st.Provider)
+	if len(st.Bindings) != 1 || st.Bindings[0].ProviderID != "pr_approve" || st.Bindings[0].ControlPlaneFingerprint != fp {
+		t.Fatalf("binding: %+v", st.Bindings)
 	}
 	if st.ClaimCodeHash != "" {
 		t.Fatal("claim code survived the approval")
@@ -381,7 +490,7 @@ func TestClaimApproveFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if disk.Provider == nil {
+	if len(disk.Bindings) != 1 {
 		t.Fatal("binding not persisted")
 	}
 
@@ -398,12 +507,17 @@ func TestClaimApproveFlow(t *testing.T) {
 		t.Fatalf("re-accept: %d %s", w.Code, w.Body.String())
 	}
 
-	// Approving any other pending claim reports the double claim.
+	// Approving a claim for a network that is already bound reports the real
+	// failure to both the operator and the waiting provider.
 	inst.mu.Lock()
-	inst.pending["ghost"] = &pendingClaim{ID: "ghost", decision: make(chan bool, 1)}
+	ghost := &pendingClaim{ID: "ghost", Request: apiv1.ClaimRequest{NetworkID: "nw_approve"}, decision: make(chan claimDecision, 1)}
+	inst.pending["ghost"] = ghost
 	inst.mu.Unlock()
-	if w := post("/claims/accept?id=ghost"); w.Code != 409 || !strings.Contains(w.Body.String(), "already claimed") {
-		t.Fatalf("double claim: %d %s", w.Code, w.Body.String())
+	if w := post("/claims/accept?id=ghost"); w.Code != 409 || !strings.Contains(w.Body.String(), "already bound") {
+		t.Fatalf("duplicate network: %d %s", w.Code, w.Body.String())
+	}
+	if d := <-ghost.decision; d.err == nil {
+		t.Fatalf("approval did not report the failure: %+v", d)
 	}
 }
 
@@ -430,7 +544,7 @@ func TestAdminClaimRouteGuards(t *testing.T) {
 	}
 	// A missing or unknown id is reported as a conflict, not silently
 	// accepted.
-	if w := do(http.MethodPost, "/claims/reject"); w.Code != 409 || !strings.Contains(w.Body.String(), "not found") {
+	if w := do(http.MethodPost, "/claims/reject"); w.Code != 400 || !strings.Contains(w.Body.String(), "missing id") {
 		t.Fatalf("reject without id: %d %s", w.Code, w.Body.String())
 	}
 	if w := do(http.MethodPost, "/claims/reject?id=nope"); w.Code != 409 || !strings.Contains(w.Body.String(), "not found") {
@@ -442,14 +556,16 @@ func TestClaimApprovalLostBinding(t *testing.T) {
 	// A positive decision that arrives without a binding (an approve raced
 	// a revoke) is reported as an internal error instead of a half-approved
 	// claim.
-	dir, res := initInstance(t)
+	dir, _ := initInstance(t)
 	inst, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer inst.Close()
+	inst.cfg.ClaimRequireApproval = true
+	code, _ := mintCode(t, inst)
 	cert, _ := testClientCert(t)
-	req := apiv1.ClaimRequest{APIVersion: apiv1.Version, Code: res.ClaimCode,
+	req := apiv1.ClaimRequest{APIVersion: apiv1.Version, Code: code,
 		ProviderID: "pr_lost", NetworkID: "nw_lost"}
 	out := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -465,7 +581,7 @@ func TestClaimApprovalLostBinding(t *testing.T) {
 	for _, p := range inst.pending {
 		pc = p
 	}
-	pc.decision <- true
+	pc.decision <- claimDecision{approved: true, bindingID: "missing"}
 	inst.mu.Unlock()
 
 	w := <-out
@@ -482,15 +598,17 @@ func TestClaimApprovalLostBinding(t *testing.T) {
 
 func TestClaimRequestCancel(t *testing.T) {
 	// A provider that walks away mid-claim frees its pending slot.
-	dir, res := initInstance(t)
+	dir, _ := initInstance(t)
 	inst, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer inst.Close()
+	inst.cfg.ClaimRequireApproval = true
+	code, _ := mintCode(t, inst)
 	cert, _ := testClientCert(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	req := apiv1.ClaimRequest{APIVersion: apiv1.Version, Code: res.ClaimCode,
+	req := apiv1.ClaimRequest{APIVersion: apiv1.Version, Code: code,
 		ProviderID: "pr_cancel", NetworkID: "nw_cancel"}
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -520,12 +638,12 @@ func TestCloseIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	port, err := inst.allocateTransferPort()
+	port, err := inst.allocateTransferPort("bind_one")
 	if err != nil {
 		t.Fatal(err)
 	}
 	inst.mu.Lock()
-	inst.pending["waiting"] = &pendingClaim{ID: "waiting", decision: make(chan bool, 1)}
+	inst.pending["waiting"] = &pendingClaim{ID: "waiting", decision: make(chan claimDecision, 1)}
 	inst.tunnels["pr"] = &activeTunnel{
 		mux:  tunnel.NewMux(io.Discard, nil, nil, nil),
 		stop: make(chan struct{}), done: make(chan struct{}),
@@ -553,17 +671,17 @@ func TestOpenInitializesMissingCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.Cache = nil
+	st.Bindings = []*ProviderBinding{{ID: "bind_one", ProviderID: "pr", NetworkID: "nw"}}
 	if err := SaveState(paths.StatePath, st); err != nil {
 		t.Fatal(err)
 	}
-	// A state persisted without a cache opens with an empty one.
+	// A binding persisted without a cache opens with an empty one.
 	inst, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer inst.Close()
-	c := inst.state.Cache
+	c := inst.state.Bindings[0].Cache
 	if c == nil || c.Entries == nil || c.Invites == nil || c.Observations == nil {
 		t.Fatalf("cache not initialized: %+v", c)
 	}
@@ -572,7 +690,7 @@ func TestOpenInitializesMissingCache(t *testing.T) {
 		t.Fatalf("Config accessor: %+v", got)
 	}
 	s := inst.State()
-	if s.InstanceID != inst.state.InstanceID || s.Cache != inst.state.Cache {
+	if s.InstanceID != inst.state.InstanceID || len(s.Bindings) != 1 {
 		t.Fatalf("State accessor: %+v", s)
 	}
 	// An empty supervision mode means auto.
@@ -581,6 +699,69 @@ func TestOpenInitializesMissingCache(t *testing.T) {
 	}
 	if inst.nebulaMode != NebulaModeAuto {
 		t.Fatalf("mode = %q, want auto", inst.nebulaMode)
+	}
+}
+
+func TestOpenMigratesLegacyState(t *testing.T) {
+	dir, _ := initInstance(t)
+	paths := Layout(dir)
+	st, err := LoadState(paths.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Provider = &ProviderBinding{
+		ProviderID: "pr_legacy", ProviderName: "Legacy", NetworkID: "nw_legacy", NetworkName: "legacy",
+		ControlPlaneFingerprint: "fp", TransferPort: freePort(t), TransferAddress: "127.0.0.1:1",
+	}
+	st.Provisioned = true
+	st.LastProvision = time.Now().Add(-time.Hour).Truncate(time.Second)
+	st.Cache = &Cache{}
+	st.Cache.ensure()
+	st.Cache.Entries["dev"] = entry("dev", 1, "ct")
+	if err := SaveState(paths.StatePath, st); err != nil {
+		t.Fatal(err)
+	}
+	// A legacy nebula/ directory moves under the binding.
+	if err := os.MkdirAll(paths.ConfigDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(paths.ConfigDir, "config.yml"), []byte("legacy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	inst, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Close()
+	got := inst.State()
+	if got.Provider != nil || got.Cache != nil || got.Provisioned {
+		t.Fatalf("legacy fields survived migration: %+v", got)
+	}
+	if len(got.Bindings) != 1 {
+		t.Fatalf("bindings: %+v", got.Bindings)
+	}
+	b := got.Bindings[0]
+	if b.ID != got.InstanceID || b.ProviderID != "pr_legacy" || !b.Provisioned || b.LastProvision.IsZero() {
+		t.Fatalf("binding: %+v", b)
+	}
+	if b.UDPPort != 4242 {
+		t.Fatalf("migrated udp port = %d", b.UDPPort)
+	}
+	if _, ok := inst.lookupState(b.ID, "dev"); !ok {
+		t.Fatal("legacy cache was not moved into the binding")
+	}
+	moved := filepath.Join(paths.ConfigDir, b.ID, "config.yml")
+	if data, err := os.ReadFile(moved); err != nil || string(data) != "legacy" {
+		t.Fatalf("legacy nebula directory not migrated: %q, %v", data, err)
+	}
+	// A second open is a no-op and the legacy fields stay absent on disk.
+	reloaded, err := LoadState(paths.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Provider != nil || len(reloaded.Bindings) != 1 {
+		t.Fatalf("saved state: %+v", reloaded)
 	}
 }
 
@@ -602,6 +783,11 @@ func (s *tunnelSession) Close() {
 // with an optional control-plane client certificate, then an HTTP/2 CONNECT.
 // Non-200 answers are returned with their status and body.
 func dialTunnel(t *testing.T, addr, pin string, clientCert *tls.Certificate) (*tunnelSession, int, string) {
+	t.Helper()
+	return dialTunnelQuery(t, addr, pin, clientCert, "")
+}
+
+func dialTunnelQuery(t *testing.T, addr, pin string, clientCert *tls.Certificate, networkID string) (*tunnelSession, int, string) {
 	t.Helper()
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -632,6 +818,9 @@ func dialTunnel(t *testing.T, addr, pin string, clientCert *tls.Certificate) (*t
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodConnect, "https://"+addr+"/tunnel", pr)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if networkID != "" {
+		req.Header.Set(apiv1.HeaderTunnelNetwork, networkID)
 	}
 	req.Host = addr
 	resp, err := tr.RoundTrip(req)
@@ -694,12 +883,15 @@ func newTunnelInstance(t *testing.T) (*Instance, *pki.ControlPlane) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst.state.Provider = &ProviderBinding{
-		ProviderID: "pr_tunnel", ProviderName: "Alice", NetworkID: "nw_tunnel",
+	b := &ProviderBinding{
+		ID: "bind_tunnel", ProviderID: "pr_tunnel", ProviderName: "Alice", NetworkID: "nw_tunnel",
 		ControlPlaneFingerprint: cp.Fingerprint,
 		TransferPort:            inst.cfg.TransferPortStart,
 		TransferAddress:         net.JoinHostPort(inst.cfg.PublicHost, fmt.Sprint(inst.cfg.TransferPortStart)),
+		UDPPort:                 4242,
 	}
+	b.ensureCache()
+	inst.state.Bindings = []*ProviderBinding{b}
 	return inst, cp
 }
 
@@ -776,7 +968,7 @@ func TestTunnelReplacementKeepsPreviousAlive(t *testing.T) {
 	startServing(t, inst)
 	addr := inst.cfg.ClaimAddr
 	pin := inst.State().TLSPin
-	const providerID = "pr_tunnel"
+	const providerID = "bind_tunnel"
 
 	sess1, status, body := dialTunnel(t, addr, pin, &cp.TLSCert)
 	if status != 200 {
@@ -861,4 +1053,229 @@ func TestTunnelReplacementKeepsPreviousAlive(t *testing.T) {
 	// Close is idempotent with live listeners and a served admin port.
 	inst.Close()
 	inst.Close()
+}
+
+// contiguousFreePorts returns the first port of a contiguous block of n free
+// TCP ports.
+func contiguousFreePorts(t *testing.T, n int) int {
+	t.Helper()
+	for tries := 0; tries < 200; tries++ {
+		base := freePort(t)
+		var lns []net.Listener
+		ok := true
+		for p := base; p < base+n; p++ {
+			ln, err := net.Listen("tcp", fmt.Sprintf(":%d", p))
+			if err != nil {
+				ok = false
+				break
+			}
+			lns = append(lns, ln)
+		}
+		for _, ln := range lns {
+			ln.Close()
+		}
+		if ok {
+			return base
+		}
+	}
+	t.Fatal("no contiguous free port block")
+	return 0
+}
+
+func TestSecondClaimGetsDistinctPorts(t *testing.T) {
+	dir := t.TempDir()
+	base := contiguousFreePorts(t, 2)
+	p := freePort(t)
+	if _, err := Init(InitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
+		ClaimAddr: fmt.Sprintf("127.0.0.1:%d", p), AdminAddr: fmt.Sprintf("127.0.0.1:%d", freePort(t)),
+		TransferPortStart: base, TransferPortEnd: base + 1, UDPPortStart: 6001, UDPPortEnd: 6002}); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Close()
+	cert, _ := testClientCert(t)
+
+	claim := func(network string) apiv1.ClaimResponse {
+		code, _ := mintCode(t, inst)
+		req := apiv1.ClaimRequest{APIVersion: apiv1.Version, Code: code,
+			ProviderID: "pr_multi", ProviderName: "Alice", NetworkID: network, NetworkName: network}
+		w := doClaim(t, inst, cert, "", "", &req)
+		if w.Code != 200 {
+			t.Fatalf("claim %s: %d %s", network, w.Code, w.Body.String())
+		}
+		var cr apiv1.ClaimResponse
+		if err := apiv1.DecodeStrictBytes(w.Body.Bytes(), &cr); err != nil {
+			t.Fatal(err)
+		}
+		return cr
+	}
+	first := claim("nw_one")
+	second := claim("nw_two")
+	if first.UDPPort == second.UDPPort {
+		t.Fatalf("bindings share UDP port %d", first.UDPPort)
+	}
+	if first.TransferEndpoint.Address == second.TransferEndpoint.Address {
+		t.Fatalf("bindings share transfer endpoint %s", first.TransferEndpoint.Address)
+	}
+	if first.TransferEndpoint.NebulaUnderlay == second.TransferEndpoint.NebulaUnderlay {
+		t.Fatalf("bindings share underlay %s", first.TransferEndpoint.NebulaUnderlay)
+	}
+	bs := inst.Bindings()
+	if len(bs) != 2 {
+		t.Fatalf("bindings: %+v", bs)
+	}
+	if bs[0].ProviderID != bs[1].ProviderID {
+		t.Fatal("same provider did not keep both registrations")
+	}
+	if bs[0].UDPPort == bs[1].UDPPort || bs[0].TransferPort == bs[1].TransferPort {
+		t.Fatalf("ports: %+v", bs)
+	}
+}
+
+func TestTunnelRoutesByNetwork(t *testing.T) {
+	inst, cp := newTunnelInstance(t)
+	second := &ProviderBinding{
+		ID: "bind_two", ProviderID: "pr_tunnel", ProviderName: "Alice", NetworkID: "nw_two",
+		ControlPlaneFingerprint: cp.Fingerprint,
+		TransferPort:            inst.cfg.TransferPortStart + 1,
+		TransferAddress:         net.JoinHostPort(inst.cfg.PublicHost, fmt.Sprint(inst.cfg.TransferPortStart+1)),
+		UDPPort:                 4243,
+	}
+	second.ensureCache()
+	inst.state.Bindings = append(inst.state.Bindings, second)
+	// Widen the transfer range so Run can restore the second binding.
+	inst.cfg.TransferPortEnd = second.TransferPort
+	startServing(t, inst)
+	addr := inst.cfg.ClaimAddr
+	pin := inst.State().TLSPin
+
+	// Without a network identifier two bindings match, so the tunnel is
+	// ambiguous.
+	if _, status, body := dialTunnel(t, addr, pin, &cp.TLSCert); status != 400 || !strings.Contains(body, "network_id is required") {
+		t.Fatalf("ambiguous tunnel: %d %q", status, body)
+	}
+	// An unknown network is rejected.
+	if _, status, body := dialTunnelQuery(t, addr, pin, &cp.TLSCert, "nw_unknown"); status != 403 || !strings.Contains(body, "not bound") {
+		t.Fatalf("unknown network: %d %q", status, body)
+	}
+	// A certificate that matches no binding is rejected.
+	master, err := pki.NewMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := pki.NewControlPlane("other", master, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, status, body := dialTunnelQuery(t, addr, pin, &other.TLSCert, "nw_two"); status != 403 {
+		t.Fatalf("certificate mismatch: %d %q", status, body)
+	}
+	// The network selector routes to the matching binding.
+	sess, status, body := dialTunnelQuery(t, addr, pin, &cp.TLSCert, "nw_two")
+	if status != 200 {
+		t.Fatalf("second binding tunnel: %d %q", status, body)
+	}
+	defer sess.Close()
+	clientMux(t, sess)
+	waitFor(t, 3*time.Second, func() bool {
+		inst.mu.Lock()
+		defer inst.mu.Unlock()
+		return inst.tunnels["bind_two"] != nil
+	})
+}
+
+// newControlPlane builds a provider control-plane identity for tunnel tests.
+func newControlPlane(t *testing.T, name string) *pki.ControlPlane {
+	t.Helper()
+	master, err := pki.NewMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := pki.NewControlPlane(name, master, time.Now().Add(-time.Hour), time.Now().Add(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cp
+}
+
+// TestTwoProvidersShareOneLighthouse proves one instance can serve two
+// independent providers: each certificate routes only to the binding it owns,
+// and both bindings keep distinct ports and live tunnels.
+func TestTwoProvidersShareOneLighthouse(t *testing.T) {
+	dir := t.TempDir()
+	base := contiguousFreePorts(t, 2)
+	p := freePort(t)
+	if _, err := Init(InitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
+		ClaimAddr: fmt.Sprintf("127.0.0.1:%d", p), AdminAddr: fmt.Sprintf("127.0.0.1:%d", freePort(t)),
+		TransferPortStart: base, TransferPortEnd: base + 1, UDPPortStart: 6101, UDPPortEnd: 6102}); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cpA := newControlPlane(t, "provider-a")
+	cpB := newControlPlane(t, "provider-b")
+	binding := func(id, provider, network string, cp *pki.ControlPlane, port, udp int) *ProviderBinding {
+		b := &ProviderBinding{
+			ID: id, ProviderID: provider, ProviderName: provider, NetworkID: network,
+			ControlPlaneFingerprint: cp.Fingerprint, TransferPort: port,
+			TransferAddress: net.JoinHostPort(inst.cfg.PublicHost, fmt.Sprint(port)), UDPPort: udp,
+		}
+		b.ensureCache()
+		return b
+	}
+	a := binding("bind_a", "pr_a", "nw_a", cpA, base, 6101)
+	b := binding("bind_b", "pr_b", "nw_b", cpB, base+1, 6102)
+	inst.mu.Lock()
+	inst.state.Bindings = []*ProviderBinding{a, b}
+	inst.mu.Unlock()
+	startServing(t, inst)
+	addr, pin := inst.cfg.ClaimAddr, inst.State().TLSPin
+
+	sessA, status, body := dialTunnelQuery(t, addr, pin, &cpA.TLSCert, "nw_a")
+	if status != 200 {
+		t.Fatalf("Alice's tunnel: %d %q", status, body)
+	}
+	defer sessA.Close()
+	clientMux(t, sessA)
+	sessB, status, body := dialTunnelQuery(t, addr, pin, &cpB.TLSCert, "nw_b")
+	if status != 200 {
+		t.Fatalf("Bob's tunnel: %d %q", status, body)
+	}
+	defer sessB.Close()
+	clientMux(t, sessB)
+	waitFor(t, 3*time.Second, func() bool {
+		inst.mu.Lock()
+		defer inst.mu.Unlock()
+		return inst.tunnels[a.ID] != nil && inst.tunnels[b.ID] != nil
+	})
+
+	// A provider certificate only selects that provider's bindings.
+	if _, status, body := dialTunnelQuery(t, addr, pin, &cpA.TLSCert, "nw_b"); status != 403 {
+		t.Fatalf("Alice reached Bob's network: %d %q", status, body)
+	}
+	if _, status, body := dialTunnelQuery(t, addr, pin, &cpB.TLSCert, "nw_a"); status != 403 {
+		t.Fatalf("Bob reached Alice's network: %d %q", status, body)
+	}
+
+	st := inst.Status()
+	if len(st.Bindings) != 2 {
+		t.Fatalf("bindings: %+v", st.Bindings)
+	}
+	seenTransfer := map[int]bool{}
+	seenUDP := map[int]bool{}
+	for _, got := range st.Bindings {
+		if !got.TunnelOnline {
+			t.Fatalf("binding %s is offline: %+v", got.ID, got)
+		}
+		if seenTransfer[got.TransferPort] || seenUDP[got.UDPPort] {
+			t.Fatalf("bindings share ports: %+v", st.Bindings)
+		}
+		seenTransfer[got.TransferPort] = true
+		seenUDP[got.UDPPort] = true
+	}
 }

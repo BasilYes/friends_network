@@ -47,6 +47,20 @@ func TestDocumentedExamplesParse(t *testing.T) {
 		t.Fatalf("bad state example: %+v", st)
 	}
 
+	var claim apiv1.ClaimResponse
+	if err := apiv1.DecodeStrictBytes(read(t, "claim-response.json"), &claim); err != nil {
+		t.Fatal(err)
+	}
+	if claim.Status != apiv1.ClaimStatusApproved || claim.TransferEndpoint == nil || claim.UDPPort == 0 {
+		t.Fatalf("bad claim example: %+v", claim)
+	}
+	if claim.TransferEndpoint.LighthouseID != claim.LighthouseID {
+		t.Fatalf("wire identity must be the instance ID: %+v", claim)
+	}
+	if _, _, err := net.SplitHostPort(claim.TransferEndpoint.NebulaUnderlay); err != nil {
+		t.Fatalf("bad underlay %q: %v", claim.TransferEndpoint.NebulaUnderlay, err)
+	}
+
 	var raw agentconfig.Config
 	if err := json.Unmarshal(read(t, "agent-config.json"), &raw); err != nil {
 		t.Fatal(err)

@@ -169,3 +169,63 @@ func TestConcurrentMarkInviteUsedExactlyOneWins(t *testing.T) {
 		t.Fatalf("invite consumed by %q, want %q", got.UsedByHostID, winner)
 	}
 }
+
+func TestLighthouseRegistrationIdentity(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	n, err := svc.CreateNetwork(ctx, "family", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	rec := LighthouseRecord{
+		ID: "lh_local", InstanceID: "lh_instance", NetworkID: n.ID, ProviderID: svc.provider.ID,
+		IdentityPubKey: "identity", TransferAddress: "lh.example:20000", TransferPort: 20000,
+		UnderlayAddress: "lh.example:4242", UDPPort: 6001, NebulaPubKey: "neb",
+		Status: "ready", CreatedAt: now,
+	}
+	if err := svc.store.CreateLighthouse(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.store.GetLighthouse(ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != rec.ID || got.InstanceID != rec.InstanceID {
+		t.Fatalf("round trip lost an identifier: %+v", got)
+	}
+	list, err := svc.store.ListLighthouses(ctx, n.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].InstanceID != rec.InstanceID {
+		t.Fatalf("list: %+v", list)
+	}
+	endpoints, err := svc.store.TransferEndpoints(ctx, n.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(endpoints) != 1 || endpoints[0].LighthouseID != rec.InstanceID {
+		t.Fatalf("wire identity is not the instance ID: %+v", endpoints)
+	}
+	// Two registrations for one instance are allowed across networks.
+	n2, err := svc.CreateNetwork(ctx, "friends", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := rec
+	second.ID = "lh_local_two"
+	second.NetworkID = n2.ID
+	second.TransferAddress = "lh.example:20001"
+	second.TransferPort = 20001
+	if err := svc.store.CreateLighthouse(ctx, second); err != nil {
+		t.Fatalf("second registration for one instance: %v", err)
+	}
+	// The same instance cannot be registered twice for one network.
+	dup := second
+	dup.ID = "lh_duplicate"
+	dup.TransferAddress = "lh.example:20002"
+	if err := svc.store.CreateLighthouse(ctx, dup); err == nil {
+		t.Fatal("duplicate instance registration for one network accepted")
+	}
+}

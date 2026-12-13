@@ -38,8 +38,9 @@ func (c *Cache) clone() *Cache {
 	return out
 }
 
-// applyUpdate validates and atomically applies one provider update.
-func (i *Instance) applyUpdate(up *apiv1.CacheUpdate) error {
+// applyUpdate validates and atomically applies one provider update to a
+// binding's cache.
+func (i *Instance) applyUpdate(bindingID string, up *apiv1.CacheUpdate) error {
 	if up == nil {
 		return fmt.Errorf("missing cache update")
 	}
@@ -48,15 +49,11 @@ func (i *Instance) applyUpdate(up *apiv1.CacheUpdate) error {
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	b := i.state.Provider
+	b := i.bindingByIDLocked(bindingID)
 	if b == nil {
 		return fmt.Errorf("lighthouse has no provider binding")
 	}
-	if i.state.Cache == nil {
-		i.state.Cache = &Cache{}
-		i.state.Cache.ensure()
-	}
-	old := i.state.Cache
+	old := b.ensureCache()
 	if up.Revision < old.Revision {
 		return nil
 	}
@@ -102,9 +99,9 @@ func (i *Instance) applyUpdate(up *apiv1.CacheUpdate) error {
 	if up.Revision > next.Revision {
 		next.Revision = up.Revision
 	}
-	i.state.Cache = next
+	b.Cache = next
 	if err := SaveState(i.paths.StatePath, i.state); err != nil {
-		i.state.Cache = old
+		b.Cache = old
 		return err
 	}
 	return nil
@@ -136,69 +133,75 @@ func validateEntry(b *ProviderBinding, e apiv1.HostEntry) error {
 	return nil
 }
 
-func (i *Instance) lookupState(deviceKey string) (apiv1.HostEntry, bool) {
+func (i *Instance) lookupState(bindingID, deviceKey string) (apiv1.HostEntry, bool) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.state.Cache == nil {
+	b := i.bindingByIDLocked(bindingID)
+	if b == nil || b.Cache == nil {
 		return apiv1.HostEntry{}, false
 	}
-	e, ok := i.state.Cache.Entries[deviceKey]
+	e, ok := b.Cache.Entries[deviceKey]
 	return e, ok
 }
 
-func (i *Instance) lookupInvite(hash string, now time.Time) (CacheInvite, bool) {
+func (i *Instance) lookupInvite(bindingID, hash string, now time.Time) (CacheInvite, bool) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.state.Cache == nil {
+	b := i.bindingByIDLocked(bindingID)
+	if b == nil || b.Cache == nil {
 		return CacheInvite{}, false
 	}
-	inv, ok := i.state.Cache.Invites[hash]
+	inv, ok := b.Cache.Invites[hash]
 	if !ok || !inv.ExpiresAt.After(now) {
 		return CacheInvite{}, false
 	}
 	return inv, true
 }
 
-// recordObservation stores the latest observation for a host and persists it.
-func (i *Instance) recordObservation(deviceKey, hostID string, revision int64, at time.Time) error {
+// recordObservation stores the latest observation for a host in a binding.
+func (i *Instance) recordObservation(bindingID, deviceKey, hostID string, revision int64, at time.Time) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.state.Cache == nil {
-		i.state.Cache = &Cache{}
-		i.state.Cache.ensure()
+	b := i.bindingByIDLocked(bindingID)
+	if b == nil {
+		return fmt.Errorf("lighthouse has no provider binding")
 	}
-	i.state.Cache.Observations[deviceKey] = apiv1.HostObservation{
+	cache := b.ensureCache()
+	cache.Observations[deviceKey] = apiv1.HostObservation{
 		DeviceKey: deviceKey, HostID: hostID, Revision: revision, SeenAt: at.UTC(),
 	}
 	return SaveState(i.paths.StatePath, i.state)
 }
 
-func (i *Instance) pendingObservations() []apiv1.HostObservation {
+func (i *Instance) pendingObservations(bindingID string) []apiv1.HostObservation {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.state.Cache == nil {
+	b := i.bindingByIDLocked(bindingID)
+	if b == nil || b.Cache == nil {
 		return nil
 	}
-	out := make([]apiv1.HostObservation, 0, len(i.state.Cache.Observations))
-	for _, o := range i.state.Cache.Observations {
+	out := make([]apiv1.HostObservation, 0, len(b.Cache.Observations))
+	for _, o := range b.Cache.Observations {
 		out = append(out, o)
 	}
 	return out
 }
 
-// sweepExpiredInvites drops expired invite entries opportunistically. A missing
-// entry is still rejected by lookupInvite.
+// sweepExpiredInvites drops expired invite entries from every binding. A
+// missing entry is still rejected by lookupInvite.
 func (i *Instance) sweepExpiredInvites(now time.Time) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.state.Cache == nil {
-		return
-	}
 	changed := false
-	for hash, inv := range i.state.Cache.Invites {
-		if !inv.ExpiresAt.After(now) {
-			delete(i.state.Cache.Invites, hash)
-			changed = true
+	for _, b := range i.state.Bindings {
+		if b.Cache == nil {
+			continue
+		}
+		for hash, inv := range b.Cache.Invites {
+			if !inv.ExpiresAt.After(now) {
+				delete(b.Cache.Invites, hash)
+				changed = true
+			}
 		}
 	}
 	if changed {

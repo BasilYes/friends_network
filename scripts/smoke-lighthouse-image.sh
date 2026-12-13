@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Container smoke test for the lighthouse image. It builds (or loads) the image,
-# starts it on an empty named volume, and checks the first-run, health, claim,
-# persistence, bridge port, admin privacy, non-root, and hardening contracts.
+# starts it on an empty named volume, and checks the first-run guidance, health,
+# manual claim-code minting, persistence, bridge port, admin privacy, non-root,
+# and hardening contracts.
 #
 # Requires a Docker daemon and python3. It uses loopback host ports and removes
 # everything it creates.
@@ -88,12 +89,21 @@ docker run -d --name "$CT" \
 	--user 10001:10001 --read-only --cap-drop ALL --security-opt no-new-privileges \
 	--init --stop-timeout 15 --tmpfs /tmp \
 	-e FNL_PUBLIC_HOST=127.0.0.1 -e FNL_NAME=smoke \
-	-e FNL_CLAIM_PORT="$CLAIM" -e FNL_TRANSFER_PORT="$TRANSFER" -e FNL_UDP_PORT="$UDP" \
+	-e FNL_CLAIM_PORT="$CLAIM" \
+	-e FNL_TRANSFER_PORT_START="$TRANSFER" -e FNL_TRANSFER_PORT_END="$TRANSFER" \
+	-e FNL_UDP_PORT_START="$UDP" -e FNL_UDP_PORT_END="$UDP" \
 	-p "$CLAIM:$CLAIM/tcp" -p "$TRANSFER:$TRANSFER/tcp" -p "$UDP:$UDP/udp" \
 	-v "$VOL:/var/lib/friendsnet/lighthouse" \
 	"$IMAGE" >/dev/null
 
 wait_health || { docker logs "$CT" >&2 || true; fail "fnl health never became ready"; }
+
+step "checking no-provider guidance in startup logs"
+docker logs "$CT" 2>&1 | grep -q 'fnl claim code' ||
+	fail "startup logs do not name the manual claim-code command"
+if docker logs "$CT" 2>&1 | grep -q 'friendsnet-lighthouse://'; then
+	fail "startup printed a claim URL"
+fi
 
 step "checking non-root runtime and volume ownership"
 [ "$(docker exec "$CT" id -u)" = 10001 ] || fail "container is not running as UID 10001"
@@ -146,24 +156,26 @@ for port, label in ((int(sys.argv[1]), "claim"), (int(sys.argv[2]), "transfer"))
         s.close()
 PY
 
-step "checking first-run initialization and claim rotation"
-FIRST_URL=$(docker logs "$CT" 2>&1 | grep -o 'friendsnet-lighthouse://[^ ]*' | head -1)
-[ -n "$FIRST_URL" ] || fail "no claim URL was printed"
+step "checking manual claim-code minting and rotation"
 INSTANCE=$(docker exec "$CT" sh -c 'cat /var/lib/friendsnet/lighthouse/state.json' | python3 -c 'import json,sys; print(json.load(sys.stdin)["instance_id"])')
-ROTATED_URL=$(docker exec "$CT" fnl claim-code)
-[ "$ROTATED_URL" != "$FIRST_URL" ] || fail "claim-code did not rotate the claim URL"
+CLAIM_OUT=$(docker exec "$CT" fnl claim code)
+FIRST_URL=$(printf '%s\n' "$CLAIM_OUT" | grep -o 'friendsnet-lighthouse://[^ ]*' | head -1)
+[ -n "$FIRST_URL" ] || fail "fnl claim code did not print a claim URL"
+printf '%s\n' "$CLAIM_OUT" | grep -q 'expires:' || fail "fnl claim code did not print an expiry"
 STATE_HASH=$(docker exec "$CT" sha256sum /var/lib/friendsnet/lighthouse/state.json | awk '{print $1}')
 
-step "restarting and checking state persistence"
+step "restarting and checking that no code is minted automatically"
 docker restart "$CT" >/dev/null
 wait_health || { docker logs "$CT" >&2 || true; fail "fnl health failed after restart"; }
 AFTER_INSTANCE=$(docker exec "$CT" sh -c 'cat /var/lib/friendsnet/lighthouse/state.json' | python3 -c 'import json,sys; print(json.load(sys.stdin)["instance_id"])')
 AFTER_HASH=$(docker exec "$CT" sha256sum /var/lib/friendsnet/lighthouse/state.json | awk '{print $1}')
 [ "$INSTANCE" = "$AFTER_INSTANCE" ] || fail "instance identity changed across restart"
-[ "$STATE_HASH" = "$AFTER_HASH" ] || fail "state file was rewritten on restart"
-if docker logs "$CT" 2>&1 | tail -n 5 | grep -q 'friendsnet-lighthouse://'; then
-	fail "container re-initialized on restart"
-fi
+[ "$STATE_HASH" = "$AFTER_HASH" ] || fail "restart rewrote the state file or minted a new code"
+
+step "checking explicit claim-code rotation"
+ROTATED_URL=$(docker exec "$CT" fnl claim code | grep -o 'friendsnet-lighthouse://[^ ]*' | head -1)
+[ -n "$ROTATED_URL" ] || fail "rotation did not print a claim URL"
+[ "$ROTATED_URL" != "$FIRST_URL" ] || fail "fnl claim code did not rotate the claim URL"
 
 step "checking graceful stop"
 START_NS=$(date +%s%N)

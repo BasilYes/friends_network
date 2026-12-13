@@ -15,20 +15,34 @@ import (
 	"github.com/basilyes/friends_network/internal/pki"
 )
 
+// BindingStatus is the operator-facing state of one provider/network binding.
+type BindingStatus struct {
+	ID                      string    `json:"id"`
+	ProviderID              string    `json:"provider_id"`
+	ProviderName            string    `json:"provider_name"`
+	NetworkID               string    `json:"network_id"`
+	NetworkName             string    `json:"network_name"`
+	ControlPlaneFingerprint string    `json:"control_plane_fingerprint"`
+	TransferPort            int       `json:"transfer_port"`
+	TransferAddress         string    `json:"transfer_address"`
+	UDPPort                 int       `json:"udp_port"`
+	TunnelOnline            bool      `json:"tunnel_online"`
+	Provisioned             bool      `json:"provisioned"`
+	LastProvision           time.Time `json:"last_provision,omitempty"`
+}
+
 // Status is the operator-facing state of the lighthouse.
 type Status struct {
-	InstanceID    string           `json:"instance_id"`
-	Name          string           `json:"name"`
-	PublicHost    string           `json:"public_host"`
-	UDPPort       int              `json:"udp_port"`
-	ClaimReady    bool             `json:"claim_ready"`
-	ClaimExpiry   time.Time        `json:"claim_expiry,omitempty"`
-	Provider      *ProviderBinding `json:"provider,omitempty"`
-	TunnelOnline  bool             `json:"tunnel_online"`
-	TransferPorts []int            `json:"transfer_ports"`
-	Provisioned   bool             `json:"provisioned"`
-	LastProvision time.Time        `json:"last_provision,omitempty"`
-	PendingClaims []PendingClaim   `json:"pending_claims"`
+	InstanceID           string          `json:"instance_id"`
+	Name                 string          `json:"name"`
+	PublicHost           string          `json:"public_host"`
+	UDPPortStart         int             `json:"udp_port_start"`
+	UDPPortEnd           int             `json:"udp_port_end"`
+	ClaimReady           bool            `json:"claim_ready"`
+	ClaimRequireApproval bool            `json:"claim_require_approval"`
+	ClaimExpiry          time.Time       `json:"claim_expiry,omitempty"`
+	Bindings             []BindingStatus `json:"bindings"`
+	PendingClaims        []PendingClaim  `json:"pending_claims"`
 }
 
 // PendingClaim is an operator-visible claim awaiting confirmation.
@@ -48,13 +62,21 @@ func (i *Instance) Status() Status {
 	defer i.mu.Unlock()
 	st := Status{
 		InstanceID: i.state.InstanceID, Name: i.state.Name, PublicHost: i.cfg.PublicHost,
-		UDPPort: i.cfg.UDPPort, ClaimReady: i.state.ClaimCodeHash != "" && i.state.Provider == nil,
-		ClaimExpiry: i.state.ClaimCodeExpiry,
-		Provider:    i.state.Provider, TunnelOnline: len(i.tunnels) > 0,
-		Provisioned: i.state.Provisioned, LastProvision: i.state.LastProvision,
+		UDPPortStart: i.cfg.UDPPortStart, UDPPortEnd: i.cfg.UDPPortEnd,
+		ClaimReady:           i.state.ClaimCodeHash != "" && time.Now().Before(i.state.ClaimCodeExpiry),
+		ClaimRequireApproval: i.cfg.ClaimRequireApproval,
+		ClaimExpiry:          i.state.ClaimCodeExpiry,
+		Bindings:             []BindingStatus{},
 	}
-	for p := range i.listeners {
-		st.TransferPorts = append(st.TransferPorts, p)
+	for _, b := range i.state.Bindings {
+		_, online := i.tunnels[b.ID]
+		st.Bindings = append(st.Bindings, BindingStatus{
+			ID: b.ID, ProviderID: b.ProviderID, ProviderName: b.ProviderName,
+			NetworkID: b.NetworkID, NetworkName: b.NetworkName,
+			ControlPlaneFingerprint: b.ControlPlaneFingerprint,
+			TransferPort:            b.TransferPort, TransferAddress: b.TransferAddress, UDPPort: b.UDPPort,
+			TunnelOnline: online, Provisioned: b.Provisioned, LastProvision: b.LastProvision,
+		})
 	}
 	for _, pc := range i.pending {
 		st.PendingClaims = append(st.PendingClaims, PendingClaim{
@@ -66,7 +88,7 @@ func (i *Instance) Status() Status {
 	return st
 }
 
-func (i *Instance) handleControl(payload []byte) ([]byte, error) {
+func (i *Instance) handleControl(bindingID string, payload []byte) ([]byte, error) {
 	var msg apiv1.TunnelControl
 	if err := apiv1.DecodeStrictBytes(payload, &msg); err != nil {
 		return json.Marshal(apiv1.ProvisionResult{OK: false, Message: "invalid control message: " + err.Error()})
@@ -76,21 +98,21 @@ func (i *Instance) handleControl(payload []byte) ([]byte, error) {
 		if msg.Provision == nil {
 			return json.Marshal(apiv1.ProvisionResult{OK: false, Message: "missing provisioning payload"})
 		}
-		return i.handleProvision(msg.Provision)
+		return i.handleProvision(bindingID, msg.Provision)
 	case apiv1.TunnelControlRevoke:
 		reason := "provider revoked"
 		if msg.Revoke != nil && msg.Revoke.Reason != "" {
 			reason = msg.Revoke.Reason
 		}
 		// Answer first so the provider can finish its control exchange, then
-		// tear the association down. Revocation closes this tunnel.
+		// tear the binding down. Revocation closes this tunnel.
 		go func() {
 			time.Sleep(100 * time.Millisecond)
-			_, _ = i.revokeProvider(reason)
+			_ = i.revokeBinding(bindingID, reason)
 		}()
 		return json.Marshal(apiv1.ProvisionResult{OK: true, Message: reason})
 	case apiv1.TunnelControlUpdate:
-		if err := i.applyUpdate(msg.Update); err != nil {
+		if err := i.applyUpdate(bindingID, msg.Update); err != nil {
 			return json.Marshal(apiv1.ProvisionResult{OK: false, Message: err.Error()})
 		}
 		return json.Marshal(apiv1.ProvisionResult{OK: true})
@@ -99,10 +121,8 @@ func (i *Instance) handleControl(payload []byte) ([]byte, error) {
 	}
 }
 
-func (i *Instance) handleProvision(cfg *apiv1.LighthouseConfig) ([]byte, error) {
-	i.mu.Lock()
-	binding := i.state.Provider
-	i.mu.Unlock()
+func (i *Instance) handleProvision(bindingID string, cfg *apiv1.LighthouseConfig) ([]byte, error) {
+	binding := i.bindingByID(bindingID)
 	if binding == nil {
 		return json.Marshal(apiv1.ProvisionResult{OK: false, Message: "no approved provider"})
 	}
@@ -112,15 +132,20 @@ func (i *Instance) handleProvision(cfg *apiv1.LighthouseConfig) ([]byte, error) 
 	if err := i.validateConfig(cfg); err != nil {
 		return json.Marshal(apiv1.ProvisionResult{OK: false, Message: err.Error()})
 	}
-	if err := i.applyConfig(context.Background(), cfg); err != nil {
+	if cfg.ListenPort != binding.UDPPort {
+		return json.Marshal(apiv1.ProvisionResult{OK: false, Message: fmt.Sprintf("provisioned listen port %d does not match the binding's UDP port %d", cfg.ListenPort, binding.UDPPort)})
+	}
+	if err := i.applyConfig(context.Background(), binding, cfg); err != nil {
 		return json.Marshal(apiv1.ProvisionResult{OK: false, Message: err.Error()})
 	}
 	i.mu.Lock()
-	i.state.Provisioned = true
-	i.state.LastProvision = time.Now()
-	_ = SaveState(i.paths.StatePath, i.state)
+	if live := i.bindingByIDLocked(bindingID); live != nil {
+		live.Provisioned = true
+		live.LastProvision = time.Now()
+		_ = SaveState(i.paths.StatePath, i.state)
+	}
 	i.mu.Unlock()
-	return json.Marshal(apiv1.ProvisionResult{OK: true, Underlay: i.underlay(), UDPPort: i.cfg.UDPPort})
+	return json.Marshal(apiv1.ProvisionResult{OK: true, Underlay: i.underlay(binding), UDPPort: binding.UDPPort})
 }
 
 // validateConfig enforces the provider/lighthouse authority boundary and
@@ -234,7 +259,7 @@ func bareIP(s string) string {
 	return s
 }
 
-func (i *Instance) applyConfig(ctx context.Context, cfg *apiv1.LighthouseConfig) error {
+func (i *Instance) applyConfig(ctx context.Context, binding *ProviderBinding, cfg *apiv1.LighthouseConfig) error {
 	stage, err := os.MkdirTemp(i.paths.Dir, ".stage-*")
 	if err != nil {
 		return err
@@ -259,21 +284,22 @@ func (i *Instance) applyConfig(ctx context.Context, cfg *apiv1.LighthouseConfig)
 		return fmt.Errorf("nebula config test failed: %w", err)
 	}
 	// Promote staged files, then write the final config.
-	if err := os.MkdirAll(i.paths.ConfigDir, 0o700); err != nil {
+	dir := i.bindingDir(binding.ID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	for name := range files {
-		if err := os.Rename(filepath.Join(stage, name), filepath.Join(i.paths.ConfigDir, name)); err != nil {
+		if err := os.Rename(filepath.Join(stage, name), filepath.Join(dir, name)); err != nil {
 			return err
 		}
 	}
-	finalConfig := filepath.Join(i.paths.ConfigDir, "config.yml")
+	finalConfig := filepath.Join(dir, "config.yml")
 	// Write the final configuration atomically so a reader never observes a
 	// partial file between promotion and reload.
-	if err := writeAtomic(finalConfig, []byte(RenderNebulaConfig(cfg, i.paths.ConfigDir, finalConfig)), 0o600); err != nil {
+	if err := writeAtomic(finalConfig, []byte(RenderNebulaConfig(cfg, dir, finalConfig)), 0o600); err != nil {
 		return err
 	}
-	return i.runNebula(ctx, i.state.Provisioned)
+	return i.runNebula(ctx, binding, binding.Provisioned)
 }
 
 func (i *Instance) testConfig(ctx context.Context, configPath string) error {
@@ -297,10 +323,10 @@ func (i *Instance) testConfig(ctx context.Context, configPath string) error {
 	return nil
 }
 
-func (i *Instance) runNebula(ctx context.Context, reload bool) error {
+func (i *Instance) runNebula(ctx context.Context, binding *ProviderBinding, reload bool) error {
 	switch i.supervisionMode() {
 	case supervisionCommands:
-		return i.runNebulaCommands(ctx, reload)
+		return i.runNebulaCommands(ctx, binding, reload)
 	case supervisionSystemd:
 		// The configuration is installed atomically; the deployment unit owns
 		// process supervision. Never call systemctl implicitly from a test or
@@ -308,7 +334,7 @@ func (i *Instance) runNebula(ctx context.Context, reload bool) error {
 		i.warnSystemd()
 		return nil
 	default:
-		child := i.ensureChild()
+		child := i.ensureChild(binding)
 		if reload {
 			child.Reload()
 		} else {
@@ -318,7 +344,7 @@ func (i *Instance) runNebula(ctx context.Context, reload bool) error {
 	}
 }
 
-func (i *Instance) runNebulaCommands(ctx context.Context, reload bool) error {
+func (i *Instance) runNebulaCommands(ctx context.Context, binding *ProviderBinding, reload bool) error {
 	cmdline := i.cfg.NebulaStartCommand
 	if reload && i.cfg.NebulaReloadCommand != "" {
 		cmdline = i.cfg.NebulaReloadCommand
@@ -329,8 +355,7 @@ func (i *Instance) runNebulaCommands(ctx context.Context, reload bool) error {
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "/bin/sh", "-c", cmdline)
-	cmd.Env = append(os.Environ(), "FNL_INSTANCE="+i.state.InstanceID, "FNL_DIR="+i.paths.Dir,
-		"FNL_CONFIG="+filepath.Join(i.paths.ConfigDir, "config.yml"))
+	cmd.Env = append(os.Environ(), i.bindingEnv(binding)...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("start/reload Nebula: %v: %s", err, strings.TrimSpace(string(out)))
@@ -338,56 +363,83 @@ func (i *Instance) runNebulaCommands(ctx context.Context, reload bool) error {
 	return nil
 }
 
-// RevokeProvider removes the provider association and closes its endpoints.
-func (i *Instance) RevokeProvider() (newClaimURL string, err error) {
-	return i.revokeProvider("operator revoked")
+func (i *Instance) bindingEnv(binding *ProviderBinding) []string {
+	if binding == nil {
+		return []string{"FNL_INSTANCE=" + i.state.InstanceID, "FNL_DIR=" + i.paths.Dir}
+	}
+	return []string{
+		"FNL_INSTANCE=" + i.state.InstanceID,
+		"FNL_DIR=" + i.paths.Dir,
+		"FNL_BINDING=" + binding.ID,
+		"FNL_NETWORK=" + binding.NetworkID,
+		"FNL_CONFIG=" + filepath.Join(i.bindingDir(binding.ID), "config.yml"),
+	}
 }
 
-func (i *Instance) revokeProvider(reason string) (newClaimURL string, err error) {
-	// Stop supervision before the association is removed so a supervised Nebula
-	// never keeps running past the binding it serves. A stop failure is reported
-	// after the state is cleaned up so revocation still completes.
-	stopErr := i.stopNebula(context.Background())
+// RevokeBinding removes one binding and closes only its endpoints and Nebula
+// process. It never mints a replacement claim code.
+func (i *Instance) RevokeBinding(id string) error {
+	return i.revokeBinding(id, "operator revoked")
+}
+
+func (i *Instance) revokeBinding(id, reason string) error {
+	binding := i.bindingByID(id)
+	if binding == nil {
+		return fmt.Errorf("binding %q not found", id)
+	}
+	// Stop supervision before the association is removed so a supervised
+	// Nebula never keeps running past the binding it serves. A stop failure is
+	// reported after the state is cleaned up so revocation still completes.
+	stopErr := i.stopNebula(context.Background(), binding)
 	i.mu.Lock()
-	for _, t := range i.tunnels {
-		t.close()
+	if at := i.tunnels[id]; at != nil {
+		at.close()
+		delete(i.tunnels, id)
 	}
-	i.tunnels = map[string]*activeTunnel{}
-	for p, ln := range i.listeners {
-		ln.Close()
-		delete(i.listeners, p)
+	if tl := i.listeners[binding.TransferPort]; tl != nil {
+		tl.ln.Close()
+		delete(i.listeners, binding.TransferPort)
 	}
-	i.state.Provider = nil
-	i.state.Provisioned = false
-	i.state.LastProvision = time.Time{}
-	code, err := newClaimCode()
-	if err != nil {
-		i.mu.Unlock()
-		return "", err
+	kept := i.state.Bindings[:0]
+	for _, b := range i.state.Bindings {
+		if b.ID != id {
+			kept = append(kept, b)
+		}
 	}
-	i.state.ClaimCodeHash = hashClaimCode(code)
-	i.state.ClaimCodeExpiry = time.Now().Add(time.Hour)
-	err = SaveState(i.paths.StatePath, i.state)
+	i.state.Bindings = kept
+	err := SaveState(i.paths.StatePath, i.state)
 	i.mu.Unlock()
 	if err != nil {
-		return "", err
-	}
-	if stopErr != nil {
-		return "", fmt.Errorf("stop nebula: %w", stopErr)
+		return err
 	}
 	_ = reason
-	return claimURLFor(i.cfg, i.state.TLSPin, code), nil
+	if stopErr != nil {
+		return fmt.Errorf("stop nebula: %w", stopErr)
+	}
+	return nil
 }
 
-func (i *Instance) stopNebula(ctx context.Context) error {
+// RevokeAll removes every binding.
+func (i *Instance) RevokeAll() error {
+	var firstErr error
+	for _, b := range i.Bindings() {
+		if err := i.revokeBinding(b.ID, "operator revoked all"); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func (i *Instance) stopNebula(ctx context.Context, binding *ProviderBinding) error {
 	switch i.supervisionMode() {
 	case supervisionCommands:
-		return i.stopNebulaCommands(ctx)
+		return i.stopNebulaCommands(ctx, binding)
 	case supervisionSystemd:
 		return nil
 	default:
 		i.mu.Lock()
-		child := i.child
+		child := i.children[binding.ID]
+		delete(i.children, binding.ID)
 		i.mu.Unlock()
 		if child == nil {
 			return nil
@@ -398,7 +450,7 @@ func (i *Instance) stopNebula(ctx context.Context) error {
 	}
 }
 
-func (i *Instance) stopNebulaCommands(ctx context.Context) error {
+func (i *Instance) stopNebulaCommands(ctx context.Context, binding *ProviderBinding) error {
 	cmdline := i.cfg.NebulaStopCommand
 	if cmdline == "" {
 		return nil
@@ -406,18 +458,10 @@ func (i *Instance) stopNebulaCommands(ctx context.Context) error {
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "/bin/sh", "-c", cmdline)
-	cmd.Env = append(os.Environ(), "FNL_INSTANCE="+i.state.InstanceID, "FNL_DIR="+i.paths.Dir)
+	cmd.Env = append(os.Environ(), i.bindingEnv(binding)...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
-}
-
-func newClaimCode() (string, error) {
-	t, err := idsToken()
-	if err != nil {
-		return "", err
-	}
-	return t[:16], nil
 }

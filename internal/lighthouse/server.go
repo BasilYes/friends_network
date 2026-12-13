@@ -9,6 +9,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -24,13 +26,15 @@ type Instance struct {
 	paths Paths
 	state *State
 
-	mu        sync.Mutex
-	pending   map[string]*pendingClaim
-	tunnels   map[string]*activeTunnel
-	listeners map[int]net.Listener
-	limiter   *rateLimiter
-	replays   *replayCache
-	transfers int
+	mu          sync.Mutex
+	pending     map[string]*pendingClaim
+	tunnels     map[string]*activeTunnel
+	listeners   map[int]*transferListener
+	children    map[string]*childSupervisor
+	limiter     *rateLimiter
+	replays     *replayCache
+	transfers   int
+	claimLogged bool
 
 	httpSrv  *http.Server
 	adminSrv *http.Server
@@ -38,17 +42,30 @@ type Instance struct {
 
 	systemd       bool
 	nebulaMode    string
-	child         *childSupervisor
 	logf          func(string, ...any)
 	warnedSystemd bool
 }
 
+// transferListener is one public transfer port and the binding it serves.
+type transferListener struct {
+	ln        net.Listener
+	bindingID string
+}
+
+// pendingClaim is a claim awaiting operator approval.
 type pendingClaim struct {
 	ID          string
 	Request     apiv1.ClaimRequest
 	Fingerprint string
 	CreatedAt   time.Time
-	decision    chan bool
+	decision    chan claimDecision
+}
+
+// claimDecision carries the operator's answer and the binding it created.
+type claimDecision struct {
+	approved  bool
+	bindingID string
+	err       error
 }
 
 type activeTunnel struct {
@@ -58,6 +75,9 @@ type activeTunnel struct {
 	previous *activeTunnel
 	once     sync.Once
 }
+
+var errDuplicateNetwork = errors.New("network is already bound to this lighthouse")
+var errNoUDPPort = errors.New("no free UDP port in the configured range")
 
 func (t *activeTunnel) close() {
 	if t == nil {
@@ -91,7 +111,8 @@ func (t *activeTunnel) isClosed() bool {
 	}
 }
 
-// Open loads an initialized lighthouse instance.
+// Open loads an initialized lighthouse instance and migrates a legacy
+// single-binding state into the binding model.
 func Open(dir string) (*Instance, error) {
 	paths := Layout(dir)
 	cfg, err := LoadConfig(paths.ConfigPath)
@@ -102,18 +123,100 @@ func Open(dir string) (*Instance, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load lighthouse state: %w", err)
 	}
-	if state.Cache == nil {
-		state.Cache = &Cache{}
-	}
-	state.Cache.ensure()
 	mode := cfg.NebulaMode
 	if mode == "" {
 		mode = NebulaModeAuto
 	}
-	return &Instance{cfg: cfg, paths: paths, state: state,
-		pending: map[string]*pendingClaim{}, tunnels: map[string]*activeTunnel{}, listeners: map[int]net.Listener{},
+	i := &Instance{cfg: cfg, paths: paths, state: state,
+		pending: map[string]*pendingClaim{}, tunnels: map[string]*activeTunnel{},
+		listeners: map[int]*transferListener{}, children: map[string]*childSupervisor{},
 		limiter: newRateLimiter(), replays: newReplayCache(),
-		systemd: systemdAvailable(), nebulaMode: mode, logf: logToStderr}, nil
+		systemd: systemdAvailable(), nebulaMode: mode, logf: logToStderr}
+	if err := i.migrateLegacyState(); err != nil {
+		return nil, err
+	}
+	for _, b := range i.state.Bindings {
+		b.ensureCache()
+	}
+	return i, nil
+}
+
+// migrateLegacyState converts the pre-binding Provider/Provisioned/Cache fields
+// into one binding and moves the legacy nebula/ directory under it.
+func (i *Instance) migrateLegacyState() error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if len(i.state.Bindings) > 0 {
+		if i.state.Provider != nil || i.state.Cache != nil || i.state.Provisioned || !i.state.LastProvision.IsZero() {
+			i.state.Provider = nil
+			i.state.Cache = nil
+			i.state.Provisioned = false
+			i.state.LastProvision = time.Time{}
+			return SaveState(i.paths.StatePath, i.state)
+		}
+		return nil
+	}
+	if i.state.Provider == nil {
+		if i.state.Cache != nil {
+			// An unbound legacy cache carries no provider data and is dropped.
+			i.state.Cache = nil
+			return SaveState(i.paths.StatePath, i.state)
+		}
+		return nil
+	}
+	b := i.state.Provider
+	if b.ID == "" {
+		b.ID = i.state.InstanceID
+	}
+	if b.UDPPort == 0 {
+		if i.cfg.UDPPort != 0 {
+			b.UDPPort = i.cfg.UDPPort
+		} else {
+			b.UDPPort = i.cfg.UDPPortStart
+		}
+	}
+	b.Provisioned = i.state.Provisioned
+	b.LastProvision = i.state.LastProvision
+	b.Cache = i.state.Cache
+	b.ensureCache()
+	i.state.Bindings = append(i.state.Bindings, b)
+	i.state.Provider = nil
+	i.state.Provisioned = false
+	i.state.LastProvision = time.Time{}
+	i.state.Cache = nil
+	migrateNebulaDir(i.paths.ConfigDir, b.ID, i.logf)
+	return SaveState(i.paths.StatePath, i.state)
+}
+
+// migrateNebulaDir moves a legacy nebula/ directory into nebula/<binding>/.
+func migrateNebulaDir(configDir, bindingID string, logf func(string, ...any)) {
+	if bindingID == "" {
+		return
+	}
+	legacyConfig := filepath.Join(configDir, "config.yml")
+	if _, err := os.Stat(legacyConfig); err != nil {
+		return
+	}
+	target := filepath.Join(configDir, bindingID)
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		if logf != nil {
+			logf("migrate nebula directory: %v", err)
+		}
+		return
+	}
+	for _, name := range []string{"config.yml", "ca.crt", "host.crt", "host.key", "blocklist.txt"} {
+		src := filepath.Join(configDir, name)
+		if _, err := os.Stat(src); err != nil {
+			continue
+		}
+		dst := filepath.Join(target, name)
+		if _, err := os.Stat(dst); err == nil {
+			continue
+		}
+		if err := os.Rename(src, dst); err != nil && logf != nil {
+			logf("migrate nebula file %s: %v", name, err)
+		}
+	}
 }
 
 // SetNebulaMode overrides the configured supervision mode, normally from the
@@ -139,8 +242,68 @@ func (i *Instance) State() State {
 	return *i.state
 }
 
-// Run serves the claim/tunnel listener, the admin listener, and transfer
-// listeners until ctx is cancelled.
+// Bindings returns a copy of the current binding list.
+func (i *Instance) Bindings() []ProviderBinding {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	out := make([]ProviderBinding, 0, len(i.state.Bindings))
+	for _, b := range i.state.Bindings {
+		out = append(out, *b)
+	}
+	return out
+}
+
+// bindingByID returns a copy of one binding.
+func (i *Instance) bindingByID(id string) *ProviderBinding {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	b := i.bindingByIDLocked(id)
+	if b == nil {
+		return nil
+	}
+	cp := *b
+	return &cp
+}
+
+func (i *Instance) bindingByIDLocked(id string) *ProviderBinding {
+	for _, b := range i.state.Bindings {
+		if b.ID == id {
+			return b
+		}
+	}
+	return nil
+}
+
+func (i *Instance) bindingByNetworkLocked(networkID string) *ProviderBinding {
+	for _, b := range i.state.Bindings {
+		if b.NetworkID == networkID {
+			return b
+		}
+	}
+	return nil
+}
+
+func (i *Instance) bindingByPortLocked(port int) *ProviderBinding {
+	for _, b := range i.state.Bindings {
+		if b.TransferPort == port {
+			return b
+		}
+	}
+	return nil
+}
+
+// underlay returns a binding's public Nebula underlay address.
+func (i *Instance) underlay(b *ProviderBinding) string {
+	return net.JoinHostPort(i.cfg.PublicHost, fmt.Sprint(b.UDPPort))
+}
+
+// bindingDir returns the per-binding Nebula configuration directory.
+func (i *Instance) bindingDir(id string) string {
+	return filepath.Join(i.paths.ConfigDir, id)
+}
+
+// Run serves the claim/tunnel listener, the admin listener, and every binding's
+// transfer listener and Nebula process until ctx is cancelled.
 func (i *Instance) Run(ctx context.Context) error {
 	cert, err := tls.X509KeyPair([]byte(i.state.TLSCertPEM), []byte(i.state.TLSKeyPEM))
 	if err != nil {
@@ -185,18 +348,21 @@ func (i *Instance) Run(ctx context.Context) error {
 	go func() { errCh <- i.adminSrv.Serve(adminLn) }()
 	go i.maintenance(ctx)
 
-	// Restore an existing provider binding.
-	i.mu.Lock()
-	binding := i.state.Provider
-	i.mu.Unlock()
-	if binding != nil {
-		if _, err := i.startTransfer(binding.TransferPort); err != nil {
-			return fmt.Errorf("restore transfer listener: %w", err)
+	// Restore every binding. One binding's failure must not keep the others
+	// from serving.
+	for _, b := range i.Bindings() {
+		bb := b
+		if _, err := i.startTransfer(&bb); err != nil {
+			i.logf("binding %s: restore transfer listener on port %d: %v", bb.ID, bb.TransferPort, err)
+			continue
 		}
-		if i.state.Provisioned {
-			_ = i.runNebula(ctx, false)
+		if bb.Provisioned {
+			if err := i.runNebula(ctx, &bb, false); err != nil {
+				i.logf("binding %s: restore nebula: %v", bb.ID, err)
+			}
 		}
 	}
+	i.logClaimGuidance()
 	select {
 	case <-ctx.Done():
 		i.Close()
@@ -218,16 +384,17 @@ func (i *Instance) Close() {
 	}
 	i.closed = true
 	listeners := i.listeners
-	i.listeners = map[int]net.Listener{}
+	i.listeners = map[int]*transferListener{}
 	tunnels := i.tunnels
 	i.tunnels = map[string]*activeTunnel{}
-	child := i.child
+	children := i.children
+	i.children = map[string]*childSupervisor{}
 	i.mu.Unlock()
 	for _, t := range tunnels {
 		t.close()
 	}
 	for _, ln := range listeners {
-		ln.Close()
+		ln.ln.Close()
 	}
 	if i.httpSrv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -239,7 +406,7 @@ func (i *Instance) Close() {
 		i.adminSrv.Shutdown(ctx)
 		cancel()
 	}
-	if child != nil {
+	for _, child := range children {
 		ctx, cancel := context.WithTimeout(context.Background(), childStopTimeout)
 		child.Close(ctx)
 		cancel()
@@ -274,71 +441,104 @@ func (i *Instance) handleClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	i.mu.Lock()
-	if i.state.Provider != nil {
+	if err := i.checkClaimCodeLocked(req.Code); err != nil {
 		i.mu.Unlock()
-		i.writeError(w, 409, apiv1.APIError(apiv1.CodeConflict, "lighthouse is already claimed"))
+		i.writeError(w, err.status, err.err)
 		return
 	}
-	if i.state.ClaimCodeHash == "" {
+	if i.bindingByNetworkLocked(req.NetworkID) != nil {
 		i.mu.Unlock()
-		i.writeError(w, 403, apiv1.APIError(apiv1.CodeForbidden, "no claim code is active; run fnl init again"))
+		i.writeError(w, 409, apiv1.APIError(apiv1.CodeConflict, errDuplicateNetwork.Error()))
 		return
 	}
-	if ids.HashToken(req.Code) != i.state.ClaimCodeHash {
+	if i.cfg.ClaimRequireApproval {
+		if i.cfg.MaxPendingClaims > 0 && len(i.pending) >= i.cfg.MaxPendingClaims {
+			i.mu.Unlock()
+			i.writeError(w, 429, apiv1.APIError(apiv1.CodeRateLimited, "too many pending claims"))
+			return
+		}
+		pc := &pendingClaim{ID: ids.New("claim"), Request: req, Fingerprint: fp, CreatedAt: time.Now(), decision: make(chan claimDecision, 1)}
+		i.pending[pc.ID] = pc
 		i.mu.Unlock()
-		i.writeError(w, 403, apiv1.APIError(apiv1.CodeForbidden, "invalid claim code"))
-		return
-	}
-	if time.Now().After(i.state.ClaimCodeExpiry) {
-		i.mu.Unlock()
-		i.writeError(w, 410, apiv1.APIError(apiv1.CodeExpired, "claim code expired"))
-		return
-	}
-	pc := &pendingClaim{ID: ids.New("claim"), Request: req, Fingerprint: fp, CreatedAt: time.Now(), decision: make(chan bool, 1)}
-	if i.cfg.MaxPendingClaims > 0 && len(i.pending) >= i.cfg.MaxPendingClaims {
-		i.mu.Unlock()
-		i.writeError(w, 429, apiv1.APIError(apiv1.CodeRateLimited, "too many pending claims"))
-		return
-	}
-	i.pending[pc.ID] = pc
-	i.mu.Unlock()
 
-	var approved bool
-	select {
-	case approved = <-pc.decision:
-	case <-r.Context().Done():
+		var decision claimDecision
+		select {
+		case decision = <-pc.decision:
+		case <-r.Context().Done():
+			i.removePending(pc.ID)
+			return
+		case <-time.After(5 * time.Minute):
+			i.removePending(pc.ID)
+			i.writeError(w, 408, apiv1.APIError(apiv1.CodeUnavailable, "operator did not confirm the claim in time"))
+			return
+		}
 		i.removePending(pc.ID)
-		return
-	case <-time.After(5 * time.Minute):
-		i.removePending(pc.ID)
-		i.writeError(w, 408, apiv1.APIError(apiv1.CodeUnavailable, "operator did not confirm the claim in time"))
+		if decision.err != nil {
+			i.writeError(w, 409, apiv1.APIError(apiv1.CodeConflict, decision.err.Error()))
+			return
+		}
+		if !decision.approved {
+			i.writeError(w, 403, apiv1.APIError(apiv1.CodeForbidden, "claim rejected by lighthouse operator"))
+			return
+		}
+		b := i.bindingByID(decision.bindingID)
+		if b == nil {
+			i.writeError(w, 500, apiv1.APIError(apiv1.CodeInternal, "claim approval lost its binding"))
+			return
+		}
+		i.writeClaimResponse(w, b)
 		return
 	}
-	i.removePending(pc.ID)
-	if !approved {
-		i.writeError(w, 403, apiv1.APIError(apiv1.CodeForbidden, "claim rejected by lighthouse operator"))
-		return
-	}
-	i.mu.Lock()
-	binding := i.state.Provider
+	b, err := i.createBindingLocked(&req, fp)
 	i.mu.Unlock()
-	if binding == nil {
-		i.writeError(w, 500, apiv1.APIError(apiv1.CodeInternal, "claim approval lost its binding"))
+	if err != nil {
+		status, code := 500, apiv1.CodeInternal
+		switch {
+		case errors.Is(err, errDuplicateNetwork):
+			status, code = 409, apiv1.CodeConflict
+		case errors.Is(err, errNoUDPPort):
+			status, code = 503, apiv1.CodeUnavailable
+		case errors.Is(err, errNoTransferPort):
+			status, code = 503, apiv1.CodeUnavailable
+		}
+		i.writeError(w, status, apiv1.APIError(code, err.Error()))
 		return
 	}
-	resp := apiv1.ClaimResponse{
-		Status: apiv1.ClaimStatusApproved, ClaimID: binding.ClaimID, LighthouseID: i.state.InstanceID,
-		LighthouseName: i.state.Name, LighthouseIdentityKey: i.state.IdentityPubKey,
-		LighthouseNebulaKey: i.state.NebulaPubKey,
-		TransferEndpoint: &apiv1.TransferEndpoint{LighthouseID: i.state.InstanceID, Address: binding.TransferAddress,
-			NebulaUnderlay: i.underlay()},
-		Underlay: i.underlay(), UDPPort: i.cfg.UDPPort,
-	}
-	i.writeJSON(w, 200, resp)
+	i.writeClaimResponse(w, b)
 }
 
-func (i *Instance) underlay() string {
-	return net.JoinHostPort(i.cfg.PublicHost, fmt.Sprint(i.cfg.UDPPort))
+type claimCodeError struct {
+	status int
+	err    apiv1.ErrorResponse
+}
+
+func (i *Instance) checkClaimCodeLocked(code string) *claimCodeError {
+	if i.state.ClaimCodeHash == "" {
+		return &claimCodeError{403, apiv1.APIError(apiv1.CodeForbidden, "no claim code is active; run fnl claim code")}
+	}
+	if ids.HashToken(code) != i.state.ClaimCodeHash {
+		return &claimCodeError{403, apiv1.APIError(apiv1.CodeForbidden, "invalid claim code")}
+	}
+	if time.Now().After(i.state.ClaimCodeExpiry) {
+		i.state.ClaimCodeHash = ""
+		i.state.ClaimCodeExpiry = time.Time{}
+		_ = SaveState(i.paths.StatePath, i.state)
+		return &claimCodeError{410, apiv1.APIError(apiv1.CodeExpired, "claim code expired")}
+	}
+	return nil
+}
+
+func (i *Instance) writeClaimResponse(w http.ResponseWriter, b *ProviderBinding) {
+	underlay := i.underlay(b)
+	resp := apiv1.ClaimResponse{
+		Status: apiv1.ClaimStatusApproved, ClaimID: b.ClaimID, LighthouseID: i.state.InstanceID,
+		LighthouseName: i.state.Name, LighthouseIdentityKey: i.state.IdentityPubKey,
+		LighthouseNebulaKey: i.state.NebulaPubKey,
+		TransferEndpoint: &apiv1.TransferEndpoint{LighthouseID: i.state.InstanceID, Address: b.TransferAddress,
+			NebulaUnderlay: underlay},
+		Underlay: underlay, UDPPort: b.UDPPort,
+	}
+	i.writeJSON(w, 200, resp)
 }
 
 func (i *Instance) removePending(id string) {
@@ -347,7 +547,8 @@ func (i *Instance) removePending(id string) {
 	i.mu.Unlock()
 }
 
-// approvePending approves a pending claim and allocates a transfer port.
+// approvePending creates one pending claim's binding and answers the waiting
+// provider with the real outcome.
 func (i *Instance) approvePending(id string) error {
 	i.mu.Lock()
 	pc := i.pending[id]
@@ -355,34 +556,25 @@ func (i *Instance) approvePending(id string) error {
 		i.mu.Unlock()
 		return fmt.Errorf("pending claim %q not found", id)
 	}
-	if i.state.Provider != nil {
+	if i.bindingByNetworkLocked(pc.Request.NetworkID) != nil {
 		i.mu.Unlock()
-		return fmt.Errorf("lighthouse is already claimed")
+		pc.decision <- claimDecision{err: errDuplicateNetwork}
+		return errDuplicateNetwork
 	}
-	i.mu.Unlock()
-	port, err := i.allocateTransferPort()
+	if i.state.ClaimCodeHash == "" {
+		i.mu.Unlock()
+		pc.decision <- claimDecision{err: errors.New("claim code is no longer active")}
+		return errors.New("claim code is no longer active")
+	}
+	b, err := i.createBindingLocked(&pc.Request, pc.Fingerprint)
 	if err != nil {
+		i.mu.Unlock()
+		pc.decision <- claimDecision{err: err}
 		return err
 	}
-	addr := net.JoinHostPort(i.cfg.PublicHost, fmt.Sprint(port))
-	i.mu.Lock()
-	i.state.Provider = &ProviderBinding{
-		ProviderID: pc.Request.ProviderID, ProviderName: pc.Request.ProviderName,
-		NetworkID: pc.Request.NetworkID, NetworkName: pc.Request.NetworkName,
-		ControlPlaneFingerprint: pc.Fingerprint, TransferPort: port,
-		TransferAddress: addr, ApprovedAt: time.Now(), ClaimID: pc.ID,
-	}
-	i.state.ClaimCodeHash = ""
-	i.state.ClaimCodeExpiry = time.Time{}
-	err = SaveState(i.paths.StatePath, i.state)
+	delete(i.pending, id)
 	i.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	if _, err := i.startTransfer(port); err != nil {
-		return err
-	}
-	pc.decision <- true
+	pc.decision <- claimDecision{approved: true, bindingID: b.ID}
 	return nil
 }
 
@@ -393,6 +585,7 @@ func (i *Instance) rejectPending(id string) error {
 		i.mu.Unlock()
 		return fmt.Errorf("pending claim %q not found", id)
 	}
+	delete(i.pending, id)
 	i.state.ClaimCodeHash = ""
 	i.state.ClaimCodeExpiry = time.Time{}
 	err := SaveState(i.paths.StatePath, i.state)
@@ -400,14 +593,68 @@ func (i *Instance) rejectPending(id string) error {
 	if err != nil {
 		return err
 	}
-	pc.decision <- false
+	pc.decision <- claimDecision{approved: false}
 	return nil
 }
 
-// allocateTransferPort reserves a free port in the configured range.
-func (i *Instance) allocateTransferPort() (int, error) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
+// createBindingLocked creates one binding atomically. The caller holds i.mu.
+func (i *Instance) createBindingLocked(req *apiv1.ClaimRequest, fingerprint string) (*ProviderBinding, error) {
+	if i.bindingByNetworkLocked(req.NetworkID) != nil {
+		return nil, errDuplicateNetwork
+	}
+	udp, err := i.allocateUDPPortLocked()
+	if err != nil {
+		return nil, err
+	}
+	b := &ProviderBinding{
+		ID: ids.New("bind"), ProviderID: req.ProviderID, ProviderName: req.ProviderName,
+		NetworkID: req.NetworkID, NetworkName: req.NetworkName,
+		ControlPlaneFingerprint: fingerprint, UDPPort: udp,
+		ApprovedAt: time.Now(), ClaimID: ids.New("claim"),
+	}
+	b.ensureCache()
+	port, err := i.allocateTransferPortLocked(b.ID)
+	if err != nil {
+		return nil, err
+	}
+	b.TransferPort = port
+	b.TransferAddress = net.JoinHostPort(i.cfg.PublicHost, fmt.Sprint(port))
+	oldHash, oldExpiry := i.state.ClaimCodeHash, i.state.ClaimCodeExpiry
+	i.state.Bindings = append(i.state.Bindings, b)
+	i.state.ClaimCodeHash = ""
+	i.state.ClaimCodeExpiry = time.Time{}
+	if err := SaveState(i.paths.StatePath, i.state); err != nil {
+		i.state.Bindings = i.state.Bindings[:len(i.state.Bindings)-1]
+		i.state.ClaimCodeHash, i.state.ClaimCodeExpiry = oldHash, oldExpiry
+		if tl, ok := i.listeners[port]; ok {
+			tl.ln.Close()
+			delete(i.listeners, port)
+		}
+		return nil, err
+	}
+	return b, nil
+}
+
+// allocateUDPPortLocked reserves the first free port in the configured range.
+func (i *Instance) allocateUDPPortLocked() (int, error) {
+	used := map[int]bool{}
+	for _, b := range i.state.Bindings {
+		if b.UDPPort != 0 {
+			used[b.UDPPort] = true
+		}
+	}
+	for p := i.cfg.UDPPortStart; p <= i.cfg.UDPPortEnd; p++ {
+		if !used[p] {
+			return p, nil
+		}
+	}
+	return 0, errNoUDPPort
+}
+
+var errNoTransferPort = errors.New("no free transfer port")
+
+// allocateTransferPortLocked reserves and starts a public transfer port.
+func (i *Instance) allocateTransferPortLocked(bindingID string) (int, error) {
 	for p := i.cfg.TransferPortStart; p <= i.cfg.TransferPortEnd; p++ {
 		if _, used := i.listeners[p]; used {
 			continue
@@ -416,33 +663,42 @@ func (i *Instance) allocateTransferPort() (int, error) {
 		if err != nil {
 			continue
 		}
-		i.listeners[p] = ln
-		go i.acceptTransfer(p, ln)
+		i.listeners[p] = &transferListener{ln: ln, bindingID: bindingID}
+		go i.acceptTransfer(p, ln, bindingID)
 		return p, nil
 	}
-	return 0, fmt.Errorf("no free transfer port in range %d-%d", i.cfg.TransferPortStart, i.cfg.TransferPortEnd)
+	return 0, fmt.Errorf("%w in range %d-%d", errNoTransferPort, i.cfg.TransferPortStart, i.cfg.TransferPortEnd)
 }
 
-// startTransfer starts a listener for a persisted port if not already running.
-func (i *Instance) startTransfer(port int) (net.Listener, error) {
+// allocateTransferPort reserves a public transfer port for a binding.
+func (i *Instance) allocateTransferPort(bindingID string) (int, error) {
 	i.mu.Lock()
-	if ln, ok := i.listeners[port]; ok {
+	defer i.mu.Unlock()
+	return i.allocateTransferPortLocked(bindingID)
+}
+
+// startTransfer starts a listener for a persisted binding if not already
+// running.
+func (i *Instance) startTransfer(b *ProviderBinding) (net.Listener, error) {
+	i.mu.Lock()
+	if tl, ok := i.listeners[b.TransferPort]; ok {
+		tl.bindingID = b.ID
 		i.mu.Unlock()
-		return ln, nil
+		return tl.ln, nil
 	}
 	i.mu.Unlock()
-	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", b.TransferPort))
 	if err != nil {
 		return nil, err
 	}
 	i.mu.Lock()
-	i.listeners[port] = ln
+	i.listeners[b.TransferPort] = &transferListener{ln: ln, bindingID: b.ID}
 	i.mu.Unlock()
-	go i.acceptTransfer(port, ln)
+	go i.acceptTransfer(b.TransferPort, ln, b.ID)
 	return ln, nil
 }
 
-func (i *Instance) acceptTransfer(port int, ln net.Listener) {
+func (i *Instance) acceptTransfer(port int, ln net.Listener, bindingID string) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -452,7 +708,7 @@ func (i *Instance) acceptTransfer(port int, ln net.Listener) {
 			conn.Close()
 			continue
 		}
-		go i.handleHostConn(&trackedConn{Conn: conn, release: i.releaseTransfer})
+		go i.handleHostConn(&trackedConn{Conn: conn, release: i.releaseTransfer}, bindingID)
 	}
 }
 
@@ -500,13 +756,47 @@ func (i *Instance) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
+	networkID := r.Header.Get(apiv1.HeaderTunnelNetwork)
+	if networkID == "" {
+		networkID = r.URL.Query().Get("network_id")
+	}
 	i.mu.Lock()
-	binding := i.state.Provider
+	var candidates []*ProviderBinding
+	for _, b := range i.state.Bindings {
+		if b.ControlPlaneFingerprint == fp {
+			candidates = append(candidates, b)
+		}
+	}
+	var binding *ProviderBinding
+	if networkID != "" {
+		for _, b := range candidates {
+			if b.NetworkID == networkID {
+				binding = b
+				break
+			}
+		}
+	} else {
+		switch len(candidates) {
+		case 1:
+			binding = candidates[0]
+		case 0:
+			// no match
+		default:
+			i.mu.Unlock()
+			http.Error(w, "network_id is required when multiple bindings match this certificate", 400)
+			return
+		}
+	}
 	i.mu.Unlock()
-	if binding == nil || binding.ControlPlaneFingerprint != fp {
-		http.Error(w, "provider is not enrolled", 403)
+	if binding == nil {
+		if networkID != "" {
+			http.Error(w, "network is not bound to this provider", 403)
+		} else {
+			http.Error(w, "provider is not enrolled", 403)
+		}
 		return
 	}
+	bindingID := binding.ID
 	rc := http.NewResponseController(w)
 	_ = rc.EnableFullDuplex()
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -514,13 +804,13 @@ func (i *Instance) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	_ = rc.Flush()
 
 	mux := tunnel.NewMux(w, rc.Flush, nil, func(payload []byte) ([]byte, error) {
-		return i.handleControl(payload)
+		return i.handleControl(bindingID, payload)
 	})
 	at := &activeTunnel{mux: mux, stop: make(chan struct{}), done: make(chan struct{})}
 	i.mu.Lock()
-	old := i.tunnels[binding.ProviderID]
+	old := i.tunnels[bindingID]
 	at.previous = old
-	i.tunnels[binding.ProviderID] = at
+	i.tunnels[bindingID] = at
 	i.mu.Unlock()
 	if old != nil {
 		// A short-lived CLI process may open its own tunnel to publish an
@@ -529,7 +819,7 @@ func (i *Instance) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		go func() {
 			time.Sleep(5 * time.Second)
 			i.mu.Lock()
-			stillCurrent := i.tunnels[binding.ProviderID] == at
+			stillCurrent := i.tunnels[bindingID] == at
 			i.mu.Unlock()
 			if stillCurrent {
 				old.close()
@@ -538,11 +828,11 @@ func (i *Instance) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() {
 		i.mu.Lock()
-		if i.tunnels[binding.ProviderID] == at {
+		if i.tunnels[bindingID] == at {
 			if at.previous != nil && !at.previous.isClosed() {
-				i.tunnels[binding.ProviderID] = at.previous
+				i.tunnels[bindingID] = at.previous
 			} else {
-				delete(i.tunnels, binding.ProviderID)
+				delete(i.tunnels, bindingID)
 			}
 		}
 		i.mu.Unlock()
@@ -551,7 +841,7 @@ func (i *Instance) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	done := make(chan error, 1)
 	go func() { done <- mux.Run(r.Body) }()
 	// Deliver observations batched while the provider was disconnected.
-	go i.reportObservations(context.Background())
+	go i.reportObservationsForBinding(context.Background(), bindingID)
 	select {
 	case <-at.stop:
 	case <-done:

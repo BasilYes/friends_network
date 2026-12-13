@@ -237,7 +237,7 @@ func (s *Service) BuildState(ctx context.Context, n *Network, host *Host) (*apiv
 	}
 	var light []apiv1.Lighthouse
 	for _, l := range lhs {
-		light = append(light, apiv1.Lighthouse{ID: l.ID, OverlayIPs: l.OverlayIPs(), Underlay: l.UnderlayAddress,
+		light = append(light, apiv1.Lighthouse{ID: l.InstanceID, OverlayIPs: l.OverlayIPs(), Underlay: l.UnderlayAddress,
 			Groups: l.Groups, TransferPort: l.TransferPort})
 	}
 	return &apiv1.State{
