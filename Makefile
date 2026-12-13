@@ -39,16 +39,20 @@ test-e2e-nebula:
 vet:
 	go vet ./...
 
-dist: clean
+# Version-scoped: only the binary-release artifacts for this VERSION are
+# replaced, so lighthouse image archives (dist/lighthouse) and bundles from
+# `make dist-lighthouse` survive a re-run. `make clean` still wipes $(DIST).
+dist:
 	@mkdir -p $(DIST)
 	@for arch in $(ARCHES); do \
+	  rm -rf $(DIST)/friendsnet-$(VERSION)-linux-$$arch $(DIST)/friendsnet-$(VERSION)-linux-$$arch.tar.gz; \
 	  mkdir -p $(DIST)/friendsnet-$(VERSION)-linux-$$arch; \
 	  for b in fnd fn fnl; do \
 	    CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o $(DIST)/friendsnet-$(VERSION)-linux-$$arch/$$b ./cmd/$$b || exit 1; \
 	  done; \
 	  (cd $(DIST) && tar czf friendsnet-$(VERSION)-linux-$$arch.tar.gz friendsnet-$(VERSION)-linux-$$arch); \
 	done
-	cd $(DIST) && sha256sum *.tar.gz > SHA256SUMS
+	cd $(DIST) && sha256sum friendsnet-$(VERSION)-linux-*.tar.gz > SHA256SUMS
 	@echo "artifacts in $(DIST)"
 
 # Per-architecture lighthouse container archives. `type=docker` produces an

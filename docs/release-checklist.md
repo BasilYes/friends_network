@@ -44,6 +44,10 @@
       `dist/friendsnet-lighthouse-<version>-linux-<arch>.tar.gz` bundles
       containing the image archive, compose file, environment example, guides,
       and `SHA256SUMS`; extraction and `sha256sum -c` pass.
+- [x] `make dist` re-run after `make dist-lighthouse` leaves
+      `dist/lighthouse/` image archives and `friendsnet-lighthouse-*` bundles
+      untouched; `SHA256SUMS` covers only the binary tarballs. `make clean`
+      still wipes `dist/`.
 - [x] `docker compose config` accepts the shipped compose and environment
       example, and a fresh named volume starts, passes `fnl health`, and keeps
       state across a restart.

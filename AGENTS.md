@@ -19,7 +19,7 @@ make test-e2e-docker # multi-container provider/lighthouse/device topology
 make test-e2e-nebula # real Nebula TUNs; two devices ping over the overlay
 make vet
 scripts/smoke.sh    # end-to-end CLI test; builds its own binaries/ports
-make dist           # linux/{amd64,arm64} tarballs + SHA256SUMS under dist/
+make dist           # linux/{amd64,arm64} tarballs + SHA256SUMS under dist/ (version-scoped; preserves lighthouse bundles)
 ```
 
 - Single package/test: `go test ./internal/provider -run TestGroupChangeReissuesCertificate -count=1`.
