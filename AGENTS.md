@@ -7,7 +7,7 @@
   - `cmd/fnl` → `fnl`: public lighthouse/transfer node (claim/tunnel listener, one public TCP port per provider, Nebula lighthouse).
   - `cmd/fn` → `fn`: Linux device agent (local key custody, reconciliation, exposure, health).
 - Main boundaries: `internal/provider`, `internal/lighthouse`, `internal/agent` + `internal/agentconfig`; shared contracts in `internal/apiv1`, `internal/pki`, `internal/signing`, `internal/tunnel`, `internal/db`.
-- `docs/` is part of the contract, not just prose. API v1 is `docs/api-v1.md` plus `internal/apiv1/types.go`; Nebula design references are in `context/nebula.md`.
+- `docs/` is part of the contract, not just prose. API v1 is the call index `docs/shared/api.md`, the call pages under `docs/units/*/calls/`, the shared format pages under `docs/shared/`, plus `internal/apiv1/types.go`; Nebula design references are in `context/nebula.md`. `docs/layout_test.go` enforces that index, the call/process links, and every relative link.
 
 ## Commands
 
@@ -56,7 +56,7 @@ make dist-lighthouse  # offline lighthouse bundles under dist/ (cleans stale lig
 ## Schema, API, and docs changes
 
 - Add provider migrations to `internal/provider/migrations.go` with a new sequential `Version` and a working `Down`; migrations run automatically in `provider.Open`, and `TestProviderMigrationsUpAndDown` checks up/down.
-- If wire types or API behavior change, update `docs/api-v1.md` and the fixtures in `docs/examples/`. `docs/docs_test.go` parses those examples and verifies rendered exposure, so stale examples fail tests.
+- If wire types or API behavior change, update the owning call page under `docs/units/*/calls/`, the matching `docs/shared/` format page, and the call index `docs/shared/api.md`, plus the fixtures in `docs/examples/`. `docs/docs_test.go` parses those examples and verifies rendered exposure, and `docs/layout_test.go` checks the index and links, so stale examples or pages fail tests.
 - Keep API version compatibility explicit (`apiv1.Version` / advertised supported versions); incompatible agents must receive an actionable `incompatible_version` error.
 
 ## Deployment notes

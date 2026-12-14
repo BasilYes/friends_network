@@ -9,24 +9,20 @@ networking, or TUN device is required.
 The bundle is produced per architecture by `make dist-lighthouse` and contains:
 
 - `friendsnet-lighthouse-<version>-linux-<arch>.tar` — loadable image archive
-- `compose.yml` — the service definition below
+- `compose.yml` — the service definition
 - `lighthouse.env.example` — environment template with the matching image tag
-- `provider.md`, `agent.md`, `lighthouse.md` — the provider, device, and native
-  lighthouse guides
-- `lighthouse-docker.md` — this guide
+- `docs/` — the complete documentation tree, including this page
 - `SHA256SUMS`
 
 ## Image contents
 
-- `fnl`, built with the release version stamped into the binary.
-- `nebula` 1.12.0, copied from the digest-pinned official `nebulaoss/nebula`
-  image at build time. The container never downloads Nebula at runtime.
-- Debian `bookworm-slim` runtime with `ca-certificates` and **no** `curl`; the
-  health check uses `fnl health`.
+- `fnl`, with the release version stamped into the binary.
+- `nebula`, copied from the digest-pinned official `nebulaoss/nebula` image at
+  build time. The container never downloads Nebula at runtime.
+- Debian `bookworm-slim` with `ca-certificates` and no `curl`; the health check
+  uses `fnl health`.
 - A fixed non-root user, UID/GID `10001`, and a pre-created state directory at
   `/var/lib/friendsnet/lighthouse` owned by that user.
-
-Verify the loaded image:
 
 ```bash
 docker run --rm --entrypoint fnl   <image> version
@@ -38,19 +34,19 @@ docker run --rm --entrypoint id     <image>
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `FNL_IMAGE` | `friendsnet/fnl:latest` | Image tag to run. The bundle template sets the release tag. |
-| `FNL_PUBLIC_HOST` | — | Hostname or IP providers and devices use to reach the lighthouse. Required on first start. |
+| `FNL_IMAGE` | `friendsnet/fnl:latest` | Image tag to run; the bundle template sets the release tag. |
+| `FNL_PUBLIC_HOST` | — | Hostname or IP providers and devices use. Required on first start. |
 | `FNL_NAME` | `lighthouse` | Instance name shown by `fnl status`. |
 | `FNL_CLAIM_PORT` | `9443` | Claim/tunnel TCP port; host and container numbers are identical. |
 | `FNL_TRANSFER_PORT_START` / `FNL_TRANSFER_PORT_END` | `20000` / `20100` | Transfer TCP range, one port per binding. |
-| `FNL_UDP_PORT_START` / `FNL_UDP_PORT_END` | `6001` / `6016` | Nebula discovery UDP range, one port per binding. |
-| `FNL_TRANSFER_PORT` | — | Deprecated single-port alias for the transfer range. |
-| `FNL_UDP_PORT` | — | Deprecated single-port alias for the UDP range. |
+| `FNL_UDP_PORT_START` / `FNL_UDP_PORT_END` | `6001` / `6016` | Nebula UDP range, one port per binding. |
+| `FNL_TRANSFER_PORT` | — | Deprecated single-port alias. |
+| `FNL_UDP_PORT` | — | Deprecated single-port alias. |
 | `FNL_AUTO_INIT` | `1` | Set to `0` to refuse first-run initialization. |
 | `FNL_CONTAINER_NAME` | `friendsnet-lighthouse` | Compose container name. |
-| `FNL_DIR` | `/var/lib/friendsnet/lighthouse` | State directory inside the container; set in the image. |
+| `FNL_DIR` | `/var/lib/friendsnet/lighthouse` | State directory inside the container. |
 
-The image entrypoint initializes only when `state.json` is absent. An initialized
+The entrypoint initializes only when `state.json` is absent. An initialized
 volume is never re-initialized, even after `docker compose up -d` recreates the
 container.
 
@@ -66,15 +62,15 @@ docker compose exec lighthouse fnl claim code
 docker compose exec lighthouse fnl health
 ```
 
-Initialization never mints a claim code. The startup log tells you to run
-`fnl claim code`, which prints a single-use URL and its expiry. Treat the URL as a
-secret and share it with the provider administrator over a trusted channel.
-Initialization also prints the instance ID and the claim TLS pin.
+Initialization never mints a claim code. The startup log names the command, which
+prints a single-use URL and expiry. Treat the URL as a secret. Initialization
+also prints the instance ID and claim TLS pin.
 
 Once claimed, the provider publishes the network configuration and the
-lighthouse starts that binding's Nebula child process. See [provider.md](provider.md),
-[lighthouse.md](lighthouse.md), and [agent.md](agent.md) for the remaining
-provider, claim, invite, and device steps.
+lighthouse starts that binding's Nebula child process. Provider, invite, and
+device steps are in [setup.md](setup.md),
+[../../user/getting-started.md](../../user/getting-started.md), and
+[../../user/join-a-device.md](../../user/join-a-device.md).
 
 ## Explicit initialization
 
@@ -94,11 +90,11 @@ docker compose run --rm lighthouse fnl init \
 docker compose up -d
 ```
 
-`fnl init` refuses a directory that already has `state.json`. The
-`--yes --no-service` flags keep the explicit init deterministic inside the
-container: no prompts, no systemd user service.
+`fnl init` refuses a directory that already has `state.json`. `--yes
+--no-service` keeps the explicit init deterministic inside the container: no
+prompts and no systemd user service.
 
-## Manual claim code
+## Claim code and approval
 
 The container never generates a claim code automatically, including at startup,
 restart, or revocation. Mint one explicitly:
@@ -108,14 +104,9 @@ docker compose exec lighthouse fnl claim code
 docker compose exec lighthouse fnl claim code --ttl 30m
 ```
 
-The command prints the URL and expiry and stores only the code hash. Minting a
-new code invalidates the previous code and expiry immediately; a provider still
-presenting the old code is rejected. Mint another code to invite a second
-provider or another network without disturbing existing bindings.
-
-A valid claim is accepted automatically by default. To confirm each claim, set
-`claim_require_approval` in the container's `config.json` and restart the
-service, then use:
+Minting a new code invalidates the previous one immediately. To confirm each
+claim, set `claim_require_approval` in the container's `config.json` and restart
+the service, then use:
 
 ```bash
 docker compose exec lighthouse fnl claim ls
@@ -125,8 +116,8 @@ docker compose exec lighthouse fnl claim reject claim_...
 
 ## Admin access
 
-The operator admin endpoint binds `127.0.0.1:9444` inside the container and is
-never published. Use `docker compose exec`:
+The operator endpoint binds `127.0.0.1:9444` inside the container and is never
+published. Use `docker compose exec`:
 
 ```bash
 docker compose exec lighthouse fnl status
@@ -140,10 +131,10 @@ operator actions to the host network.
 
 ## Non-root runtime and volume ownership
 
-The image declares `USER 10001:10001` and pre-creates
-`/var/lib/friendsnet/lighthouse` with that ownership, so a fresh named volume is
-writable without host preparation. Compose also sets `user: "10001:10001"` and
-`read_only: true` with a writable `/tmp` tmpfs.
+The image declares `USER 10001:10001` and pre-creates the state directory with
+that ownership, so a fresh named volume is writable without host preparation.
+Compose also sets `user: "10001:10001"` and `read_only: true` with a writable
+`/tmp` tmpfs.
 
 A bind mount keeps the host's ownership. Prepare it before the first start:
 
@@ -156,8 +147,8 @@ permission error. The entrypoint never falls back to root.
 
 ## Health
 
-`fnl health` queries the loopback admin `/status` endpoint and exits zero only
-on a successful response. It does not read local state, so it reports a dead
+`fnl health` queries the loopback admin `/status` endpoint and exits zero only on
+a successful response. It does not read local state, so it reports a dead
 `serve` process as unhealthy. The compose health check is:
 
 ```yaml
@@ -165,41 +156,34 @@ healthcheck:
   test: ["CMD", "fnl", "health"]
 ```
 
-Check it manually with `docker compose exec lighthouse fnl health` or
+Check it with `docker compose exec lighthouse fnl health` or
 `docker inspect --format '{{.State.Health.Status}}' friendsnet-lighthouse`.
 
 ## Published ports
 
-The service publishes three mappings with identical host and container numbers:
-
-| Purpose | Protocol | Default |
-| --- | --- | --- |
-| Claim/tunnel | TCP | `9443` |
-| Transfer (host state, enrollment) | TCP | `20000-20100` |
-| Nebula discovery | UDP | `6001-6016` |
-
-Each binding consumes one transfer port and one UDP port from the ranges. The
-transfer address and the Nebula underlay are derived from the configured port
-numbers, which is why the mappings cannot be remapped independently. Widen the
-ranges (and the published mappings) before adding many bindings.
-
-The admin port is not published.
+The service publishes the same three public listeners documented in
+[state.md](state.md), with identical host and container numbers: claim/tunnel
+TCP, the transfer TCP range, and the Nebula UDP range. Each binding consumes one
+port from each range. Because the transfer address and Nebula underlay are
+derived from the configured port numbers, the mappings cannot be remapped
+independently; widen both the ranges and the published mappings before adding
+many bindings. The admin port is not published.
 
 ## Firewall
 
 Docker publishes container ports through its own iptables chains. `ufw allow`
-alone does **not** filter traffic that Docker DNATs to a published port, so do not
-rely on it. Use one of:
+alone does **not** filter traffic that Docker DNATs to a published port. Use one
+of:
 
 - **Cloud firewall / security group (preferred).** Allow inbound TCP `9443`,
   TCP `20000-20100`, and UDP `6001-6016` from anywhere, and nothing else. The
   admin port is not published, so it needs no rule.
-- **`DOCKER-USER` chain** when you filter on the host itself. Insert explicit
-  accept rules for the three ranges before Docker's rules and scope any drop rule
-  so it does not affect unrelated containers:
+- **`DOCKER-USER` chain** when filtering on the host. Insert explicit accept rules
+  for the three ranges before Docker's rules and scope any drop rule so it does
+  not affect unrelated containers:
 
   ```bash
-  sudo iptables -I DOCKER-USER -p tcp --dport 9443       -j ACCEPT
+  sudo iptables -I DOCKER-USER -p tcp --dport 9443        -j ACCEPT
   sudo iptables -I DOCKER-USER -p tcp --dport 20000:20100 -j ACCEPT
   sudo iptables -I DOCKER-USER -p udp --dport 6001:6016   -j ACCEPT
   ```
@@ -207,15 +191,14 @@ rely on it. Use one of:
   `DOCKER-USER` rules are not persisted across reboots; save them with your
   distribution's mechanism or reapply them from a unit.
 
-Verify from a machine outside the host that all three ports are reachable and
-that `9444` is not.
+Verify from a machine outside the host that all three public ports are reachable
+and that `9444` is not.
 
 ## UDP source addresses and NAT
 
 Nebula's UDP discovery depends on seeing a peer's real source address. Docker's
 userland proxy can rewrite the source of published UDP traffic, which breaks
-hole punching for peers behind NAT. If two devices cannot establish an overlay
-through the container:
+hole punching for peers behind NAT. If two devices cannot establish an overlay:
 
 1. Disable the userland proxy and restart Docker:
 
@@ -237,8 +220,9 @@ through the container:
        network_mode: host
    ```
 
-   With host networking, remove the `ports` block and open the same three ports
-   in the host firewall directly.
+   With host networking, remove the `ports` block and open the same ports in the
+   host firewall directly, as [setup.md](setup.md#firewall-and-ports) does for a
+   native install.
 
 The control plane (claim and transfer TCP) works in both modes. Validate UDP with
 two devices behind different NATs before relying on the container in production.
@@ -262,15 +246,13 @@ devices must be able to reach that address.
 
 ## Multiple bindings and instances
 
-One container serves multiple providers and networks. Mint a fresh code with
-`docker compose exec lighthouse fnl claim code` for each one; every claim takes
-the next free transfer and UDP port. Capacity is bounded by the configured
-ranges, and exhaustion is reported as a claim error. If any configured port is
-already in use, container startup fails with a port allocation error rather than
-running without that transfer port.
+One container serves multiple providers and networks. Mint a fresh code for each
+one; every claim takes the next free transfer and UDP port. Exhaustion is a claim
+error. If a configured port is already in use, startup fails rather than running
+without that transfer port.
 
-To run separate lighthouse instances on one host, give each a distinct project
-name, volume, and port range:
+To run separate instances on one host, give each a distinct project name, volume,
+and port range:
 
 ```bash
 docker compose -p fnl-alice --env-file alice.env up -d
@@ -307,9 +289,8 @@ docker compose exec lighthouse fnl health
 ```
 
 The state volume, port mappings, and provider bindings persist across the
-upgrade. A new binary migrates a legacy single-binding `state.json` into the
-binding model on first start; an older binary cannot read the new format. Roll
-back with the previous image tag only together with the pre-upgrade state backup.
+upgrade. An older binary cannot read a state written by a newer one; roll back
+with the previous image tag only together with the pre-upgrade state backup.
 
 Back up the named volume from a helper image (the runtime image has no `tar`):
 
@@ -319,7 +300,7 @@ docker run --rm \
   -v friendsnet-lighthouse_lighthouse-state:/state:ro \
   -v "$PWD":/backup \
   alpine tar czf /backup/lighthouse-$(date +%F).tar.gz -C /state .
-sudo chown "$(id -u):$(id -g)" lighthouse-*.tar.gz   # the helper runs as root
+sudo chown "$(id -u):$(id -g)" lighthouse-*.tar.gz
 docker compose start lighthouse
 ```
 

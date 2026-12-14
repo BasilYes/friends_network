@@ -6,8 +6,8 @@
 - [x] `make dist` builds static `fnd`, `fn`, and `fnl` for linux/amd64 and
       linux/arm64 and writes `SHA256SUMS`.
 - [x] Each artifact reports the expected version with `<binary> version`.
-- [x] API version is documented in `docs/api-v1.md` and advertised by the
-      provider.
+- [x] API version is documented in `docs/shared/api.md` and the call pages, and
+      advertised by the provider.
 - [x] Migrations are tested up and down; a backup/restore round trip preserves
       networks, CAs, hosts, and lighthouse registrations.
 - [x] Claim/transfer limits are exercised (manual single-use code with TTL,

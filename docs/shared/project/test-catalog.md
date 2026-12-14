@@ -1,9 +1,8 @@
 # Integration test catalog
 
 This catalog maps the host-facing lighthouse control path to automated tests.
-The provider no longer exposes a device API, so the old provider-device-API
-cases are replaced by lighthouse cache, preamble, invitation relay, and
-provider-push cases.
+The provider has no device API; the host-facing path is the lighthouse cache,
+preamble, invitation relay, and provider-push behavior.
 
 ## Status legend
 
