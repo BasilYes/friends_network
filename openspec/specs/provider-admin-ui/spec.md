@@ -6,9 +6,33 @@ Defines the provider's loopback browser console: how it orients an administrator
 
 ## Requirements
 
+### Requirement: Single-page console presentation
+
+The authenticated console SHALL present every administrator-visible state and operation on a single page: each network with its CAs, lighthouses, hosts, and invites, plus audit and provider settings, reachable by scrolling without console page navigation. Object detail SHALL be revealed by expanding the object's row in place. The console SHALL keep a section index visible that indicates the section currently in view.
+
+#### Scenario: All state without navigation
+
+- **WHEN** an authenticated administrator opens the console
+- **THEN** every network with its CAs, lighthouses, hosts, and invites, plus the audit and settings areas, is present in one document, and no console link navigates to another console page
+
+#### Scenario: Deep link opens an object
+
+- **WHEN** the console is opened at an object's in-page anchor
+- **THEN** the object's row is expanded and scrolled into view
+
+#### Scenario: Mutation lands in place
+
+- **WHEN** a console mutation succeeds
+- **THEN** the console reloads positioned at an anchor near the affected object with the outcome message visible there
+
+#### Scenario: Current section is indicated
+
+- **WHEN** the administrator scrolls to a section of the page
+- **THEN** the visible section index indicates that section as current
+
 ### Requirement: Guided overview
 
-The console SHALL summarize network, host, lighthouse, certificate-expiry, and session state on one page and SHALL state the next provisioning step implied by the current state.
+The console SHALL summarize network, host, lighthouse, certificate-expiry, and session state at the top of the console page and SHALL state the next provisioning step implied by the current state.
 
 #### Scenario: Fresh provider is guided to network creation
 
@@ -30,19 +54,19 @@ The console SHALL summarize network, host, lighthouse, certificate-expiry, and s
 - **WHEN** hosts are enrolled
 - **THEN** the overview shows host inventory counts with stale and expiring indicators
 
-### Requirement: Object pages
+### Requirement: Object anchors and expandable rows
 
-Each network, host, and lighthouse SHALL be reachable at a stable page path, and each collection page SHALL link to its objects' pages. A network page SHALL list that network's hosts, CAs, lighthouses, and invites.
+Each network, host, lighthouse, and invite SHALL be reachable at a stable in-page anchor on the console page, and expanding an object's row SHALL reveal its detail without leaving the page. A network's section SHALL list that network's hosts, CAs, lighthouses, and invites.
 
 #### Scenario: Network detail lists owned objects
 
-- **WHEN** an administrator opens a network page
-- **THEN** the page shows the network's prefixes, groups, revision, CAs with fingerprints and validity, lighthouses, hosts, and invites
+- **WHEN** an administrator scrolls to a network's section
+- **THEN** the section shows the network's prefixes, groups, revision, CAs with fingerprints and validity, lighthouses, hosts, and invites
 
 #### Scenario: Collection pages link to detail pages
 
-- **WHEN** an administrator views the host or lighthouse collection
-- **THEN** every row links to that object's page
+- **WHEN** an administrator activates a host or lighthouse row's anchor or expander
+- **THEN** that object's detail is revealed on the same page without console page navigation
 
 ### Requirement: Network selection without free text
 
@@ -50,8 +74,8 @@ Every console operation scoped to a network SHALL offer the existing networks as
 
 #### Scenario: Invite listing across networks
 
-- **WHEN** an administrator opens the invites view
-- **THEN** invites from all networks are listed and a network filter is offered
+- **WHEN** an administrator views the invites area of a network's section
+- **THEN** only that network's invites are listed, and every network's invites are visible by scrolling the console page
 
 #### Scenario: Scoped forms use the existing network set
 
@@ -60,26 +84,26 @@ Every console operation scoped to a network SHALL offer the existing networks as
 
 ### Requirement: One-shot invite presentation
 
-After an invite is created, the console SHALL present its link on a dedicated confirmation view with a warning that the link cannot be shown again. Invite listings MUST NOT imply that a link can be retrieved later.
+After an invite is created, the console SHALL present its link in a one-shot panel on the page load that created it, with a warning that the link cannot be shown again. Invite listings MUST NOT imply that a link can be retrieved later.
 
 #### Scenario: Link is presented once
 
 - **WHEN** an invite is created
-- **THEN** the confirmation view shows the full link, copy affordance, and expiry, and warns that it will not be shown again
+- **THEN** the one-shot panel shows the full link, copy affordance, and expiry, and warns that it will not be shown again
 
 #### Scenario: Later invite views omit the link
 
-- **WHEN** the administrator revisits the invite listing or refreshes the confirmation view
+- **WHEN** the administrator revisits the invite listing or reloads the console
 - **THEN** only invite identity, expiry, proposed name, groups, and status are shown
 
 ### Requirement: Asynchronous lighthouse claim
 
-The console SHALL start a lighthouse claim without blocking the browser request and SHALL report progress, the actionable rejection message, and the claimed lighthouse page. Claim progress state MUST NOT be persisted across provider restarts.
+The console SHALL start a lighthouse claim without blocking the browser request and SHALL report progress, the actionable rejection message, and the claimed lighthouse's row on the console page. Claim progress state MUST NOT be persisted across provider restarts.
 
 #### Scenario: Successful claim
 
 - **WHEN** the administrator submits a valid claim link for a network
-- **THEN** the console shows claim progress and then the new lighthouse page with its transfer endpoint, underlay address, and status
+- **THEN** the console shows claim progress in place and then the claimed lighthouse's row with its transfer endpoint, underlay address, and status
 
 #### Scenario: Rejected claim keeps the form usable
 
@@ -89,7 +113,7 @@ The console SHALL start a lighthouse claim without blocking the browser request 
 #### Scenario: Interrupted claim leaves no partial record
 
 - **WHEN** the provider restarts while a claim is in progress
-- **THEN** the progress page no longer exists and lighthouse listings reflect only stored registrations
+- **THEN** the in-progress claim is no longer shown and lighthouse listings reflect only stored registrations
 
 ### Requirement: Host lifecycle visibility
 
@@ -98,7 +122,7 @@ Host views SHALL show active, stale, or revoked status, certificate expiry with 
 #### Scenario: Stale host is visible
 
 - **WHEN** a host has not been observed within the configured staleness window
-- **THEN** its row and page show a stale status distinct from revoked
+- **THEN** its row and expanded detail show a stale status distinct from revoked
 
 #### Scenario: Group change announces reissue
 
@@ -107,7 +131,7 @@ Host views SHALL show active, stale, or revoked status, certificate expiry with 
 
 ### Requirement: CA lifecycle visibility
 
-The network page SHALL show every CA with its fingerprint, validity, and status, and SHALL distinguish the active CA from a predecessor. A refused retirement SHALL show the reason, including the hosts that still depend on the predecessor.
+Each network's section SHALL show every CA with its fingerprint, validity, and status, and SHALL distinguish the active CA from a predecessor. A refused retirement SHALL show the reason, including the hosts that still depend on the predecessor.
 
 #### Scenario: Rotation announces the trust bundle
 
