@@ -33,10 +33,18 @@ func (s *Server) secureHeaders(next http.Handler) http.Handler {
 // checkOrigin rejects a state-changing request whose Origin header names
 // another origin. Requests without an Origin header proceed; the admin
 // listener is loopback, so a present Origin is either the console itself or
-// a cross-site attempt.
+// a cross-site attempt. The console mandates a no-referrer policy, so
+// browsers send the opaque origin "null" on same-origin form posts; that is
+// accepted only when Fetch Metadata confirms Sec-Fetch-Site: same-origin.
 func (s *Server) checkOrigin(w http.ResponseWriter, r *http.Request) bool {
 	origin := r.Header.Get("Origin")
-	if origin == "" || strings.EqualFold(origin, "http://"+r.Host) {
+	if origin == "" {
+		return true
+	}
+	if strings.EqualFold(origin, "http://"+r.Host) {
+		return true
+	}
+	if strings.EqualFold(origin, "null") && strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "same-origin") {
 		return true
 	}
 	http.Error(w, "request origin rejected", http.StatusForbidden)

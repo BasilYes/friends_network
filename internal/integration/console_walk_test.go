@@ -85,10 +85,19 @@ func consoleGet(t *testing.T, c *http.Client, base, path string) (string, *http.
 	return string(b), res
 }
 
-// consolePost submits a form and follows redirects like a browser.
+// consolePost submits a form and follows redirects like a browser. Console
+// responses mandate Referrer-Policy: no-referrer, so browsers send an opaque
+// Origin: null with Sec-Fetch-Site: same-origin on same-origin form posts.
 func consolePost(t *testing.T, c *http.Client, base, path string, form url.Values) (string, *http.Response) {
 	t.Helper()
-	res, err := c.PostForm(base+path, form)
+	req, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "null")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	res, err := c.Do(req)
 	if err != nil {
 		t.Fatalf("POST %s: %v", path, err)
 	}

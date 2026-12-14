@@ -18,7 +18,11 @@ JSON status endpoint. There is no device-facing HTTP API.
 - Every other route requires a live session; without one, the response is a
   `303` to `/login`.
 - Every state-changing route additionally checks the request `Origin` against the
-  request host and a session-bound token submitted as the `csrf` form field.
+  request host and a session-bound token submitted as the `csrf` form field. The
+  mandatory no-referrer policy makes browsers send the opaque `Origin: null` on
+  same-origin form POSTs; it is accepted only when Fetch Metadata reports
+  `Sec-Fetch-Site: same-origin`, and rejected when `Sec-Fetch-Site` is missing or
+  names another value.
 - The console renders its own CSS, JS, and fonts; responses carry a same-origin
   content security policy, no framing, and no referrer.
 
@@ -69,3 +73,6 @@ sign-in and asset routes.
   reports `404` and the operator checks `fnd lighthouse ls`.
 - **The console is same-origin only.** Cross-site form posts are rejected by the
   origin check and the session-bound token, beyond what SameSite cookies provide.
+  Requests without an `Origin` proceed for non-browser clients; the opaque
+  `Origin: null` produced by the no-referrer policy is accepted only with
+  same-origin Fetch Metadata.
