@@ -1,24 +1,12 @@
 schema: spec-driven
 skillsScope: project
 
-# Project context (optional)
-# Add only constraints that should guide OpenSpec artifacts and workflows.
-# Include constraints an agent cannot infer by reading the code.
-# Keep general project documentation and discoverable codebase facts out.
-# Example:
-#   context: |
-#     Designs and tasks must cover Windows, macOS, and Linux
-#     Write all artifacts in Spanish
-
 # Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always state what is out of scope
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
+rules:
+  proposal:
+    - "Every change must state which semantic version bump it needs: breaking -> major, new capability or feature -> minor, fix/docs/tooling -> patch."
+  tasks:
+    - "Include a task that updates the root VERSION file using semantic versioning: breaking -> major, feature -> minor, fix/docs/tooling -> patch."
 
 # Per-operation guidance (optional)
 # Add advisory guidance for how apply and archive work should be conducted.

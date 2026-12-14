@@ -8,9 +8,11 @@ networking, or TUN device is required.
 
 The bundle is produced per architecture by `make dist-lighthouse` and contains:
 
-- `friendsnet-lighthouse-<version>-linux-<arch>.tar` — loadable image archive
+- `friendsnet-lighthouse-linux-<arch>.tar` — loadable image archive tagged
+  `friendsnet/fnl:latest`
 - `compose.yml` — the service definition
-- `lighthouse.env.example` — environment template with the matching image tag
+- `lighthouse.env.example` — environment template with
+  `FNL_IMAGE=friendsnet/fnl:latest`
 - `docs/` — the complete documentation tree, including this page
 - `SHA256SUMS`
 
@@ -34,7 +36,7 @@ docker run --rm --entrypoint id     <image>
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `FNL_IMAGE` | `friendsnet/fnl:latest` | Image tag to run; the bundle template sets the release tag. |
+| `FNL_IMAGE` | `friendsnet/fnl:latest` | Image tag to run; the bundle template sets `friendsnet/fnl:latest`. |
 | `FNL_PUBLIC_HOST` | — | Hostname or IP providers and devices use. Required on first start. |
 | `FNL_NAME` | `lighthouse` | Instance name shown by `fnl status`. |
 | `FNL_CLAIM_PORT` | `9443` | Claim/tunnel TCP port; host and container numbers are identical. |
@@ -53,7 +55,7 @@ container.
 ## First run
 
 ```bash
-docker load -i friendsnet-lighthouse-<version>-linux-<arch>.tar
+docker load -i friendsnet-lighthouse-linux-<arch>.tar
 cp lighthouse.env.example .env
 $EDITOR .env                    # set FNL_PUBLIC_HOST and ports
 docker compose up -d
@@ -282,15 +284,16 @@ FNL_UDP_PORT_END=6020
 Upgrade:
 
 ```bash
-docker load -i friendsnet-lighthouse-<new-version>-linux-<arch>.tar
-# set FNL_IMAGE in .env to the new tag
+docker load -i friendsnet-lighthouse-linux-<arch>.tar
+# FNL_IMAGE stays friendsnet/fnl:latest; the loaded image replaces the tag
 docker compose up -d
 docker compose exec lighthouse fnl health
 ```
 
 The state volume, port mappings, and provider bindings persist across the
 upgrade. An older binary cannot read a state written by a newer one; roll back
-with the previous image tag only together with the pre-upgrade state backup.
+by loading the previous release image under `latest` only together with the
+pre-upgrade state backup.
 
 Back up the named volume from a helper image (the runtime image has no `tar`):
 

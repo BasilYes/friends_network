@@ -4,7 +4,8 @@
 - [x] `go vet ./...` passes.
 - [x] `scripts/smoke.sh` completes against clean temporary directories.
 - [x] `make dist` builds static `fnd`, `fn`, and `fnl` for linux/amd64 and
-      linux/arm64 and writes `SHA256SUMS`.
+      linux/arm64 into stable `dist/friendsnet-linux-<arch>/` directories and
+      `dist/friendsnet-linux-<arch>.tar.gz` tarballs, and writes `SHA256SUMS`.
 - [x] Each artifact reports the expected version with `<binary> version`.
 - [x] API version is documented in `docs/shared/api.md` and the call pages, and
       advertised by the provider.
@@ -36,19 +37,21 @@
       interfaces, and pings them over IPv4 and IPv6, including across a
       provider outage (`make test-e2e-nebula`).
 - [x] `make lighthouse-image` builds a per-architecture `type=docker` archive
-      with the release version; each archive loads with `docker load` and
-      `fnl version` reports that version.
+      tagged `friendsnet/fnl:latest` with the release version stamped into the
+      binary; each archive loads with `docker load` and `fnl version` reports
+      that version.
 - [x] The loaded image reports the pinned Nebula version with
       `nebula -version` and runs as UID/GID 10001 with `id`.
-- [x] `make dist-lighthouse` produces
-      `dist/friendsnet-lighthouse-<version>-linux-<arch>.tar.gz` bundles
-      containing the image archive, compose file, environment example, guides,
-      and `SHA256SUMS`; extraction and `sha256sum -c` pass.
-- [x] `make dist` removes earlier-version binary-release artifacts but leaves
-      `dist/lighthouse/` image archives and `friendsnet-lighthouse-*` bundles
-      untouched; `SHA256SUMS` covers only the binary tarballs. Similarly,
-      `make dist-lighthouse` removes earlier lighthouse image archives and
-      bundles before rebuilding them. `make clean` still wipes `dist/`.
+- [x] `make dist-lighthouse` produces stable
+      `dist/friendsnet-lighthouse-linux-<arch>.tar.gz` bundles containing the
+      image archive, compose file, environment example, guides, and
+      `SHA256SUMS`; extraction and `sha256sum -c` pass.
+- [x] `make dist` replaces the stable binary-release directories and tarballs
+      but leaves `dist/lighthouse/` image archives and
+      `friendsnet-lighthouse-*` bundles untouched; `SHA256SUMS` covers only the
+      binary tarballs. Similarly, `make dist-lighthouse` replaces the stable
+      lighthouse image archives and bundles before rebuilding them.
+      `make clean` still wipes `dist/`.
 - [x] `docker compose config` accepts the shipped compose and environment
       example, and a fresh named volume starts, passes `fnl health`, and keeps
       state across a restart.

@@ -1,5 +1,5 @@
 SHELL := /bin/sh
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+VERSION ?= $(shell cat VERSION)
 LDFLAGS := -s -w -X github.com/basilyes/friends_network/internal/version.Version=$(VERSION)
 BIN := bin
 DIST := dist
@@ -39,27 +39,27 @@ test-e2e-nebula:
 vet:
 	go vet ./...
 
-# Auto-cleans every binary-release artifact in $(DIST) (any version) before
-# rebuilding, but leaves the lighthouse image archives in $(DIST)/lighthouse
-# and the friendsnet-lighthouse-* bundles from `make dist-lighthouse` alone.
+# Replaces the stable binary-release artifacts in $(DIST), but leaves the
+# lighthouse image archives in $(DIST)/lighthouse and the
+# friendsnet-lighthouse-* bundles from `make dist-lighthouse` alone.
 # `make clean` still wipes $(DIST) completely.
 dist:
 	@mkdir -p $(DIST)
-	@find $(DIST) -maxdepth 1 -name 'friendsnet-*-linux-*' ! -name 'friendsnet-lighthouse-*' -exec rm -rf {} +
+	@rm -rf $(DIST)/friendsnet-linux-*/ $(DIST)/friendsnet-linux-*.tar.gz
 	@for arch in $(ARCHES); do \
-	  mkdir -p $(DIST)/friendsnet-$(VERSION)-linux-$$arch; \
+	  mkdir -p $(DIST)/friendsnet-linux-$$arch; \
 	  for b in fnd fn fnl; do \
-	    CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o $(DIST)/friendsnet-$(VERSION)-linux-$$arch/$$b ./cmd/$$b || exit 1; \
+	    CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o $(DIST)/friendsnet-linux-$$arch/$$b ./cmd/$$b || exit 1; \
 	  done; \
-	  (cd $(DIST) && tar czf friendsnet-$(VERSION)-linux-$$arch.tar.gz friendsnet-$(VERSION)-linux-$$arch); \
+	  (cd $(DIST) && tar czf friendsnet-linux-$$arch.tar.gz friendsnet-linux-$$arch); \
 	done
-	cd $(DIST) && sha256sum friendsnet-$(VERSION)-linux-*.tar.gz > SHA256SUMS
+	cd $(DIST) && sha256sum friendsnet-linux-*.tar.gz > SHA256SUMS
 	@echo "artifacts in $(DIST)"
 
-# Per-architecture lighthouse container archives. `type=docker` produces an
-# archive that `docker load` accepts on both classic and containerd daemons.
-# Auto-cleans every existing image archive (any version) first;
-# binary-release artifacts in $(DIST) are left alone.
+# Per-architecture lighthouse container archives tagged `latest`. `type=docker`
+# produces an archive that `docker load` accepts on both classic and containerd
+# daemons. Replaces the stable image archives first; binary-release artifacts in
+# $(DIST) are left alone.
 lighthouse-image:
 	@rm -rf $(DIST)/lighthouse
 	@mkdir -p $(DIST)/lighthouse
@@ -68,27 +68,27 @@ lighthouse-image:
 	  docker buildx build --platform linux/$$arch \
 	    --build-arg VERSION=$(VERSION) \
 	    -f deploy/docker/Dockerfile.fnl \
-	    -t $(IMAGE_NAME):$(VERSION)-linux-$$arch \
-	    --output type=docker,dest=$(DIST)/lighthouse/friendsnet-lighthouse-$(VERSION)-linux-$$arch.tar \
+	    -t $(IMAGE_NAME):latest \
+	    --output type=docker,dest=$(DIST)/lighthouse/friendsnet-lighthouse-linux-$$arch.tar \
 	    . || exit 1; \
 	done
 	@echo "lighthouse image archives in $(DIST)/lighthouse"
 
 # Offline bundle: image archive, compose file, environment example, guides, and
-# checksums, wrapped in a tarball per architecture. Auto-cleans every existing
-# lighthouse bundle (any version) first; binary-release artifacts in $(DIST)
-# are left alone.
+# checksums, wrapped in a tarball per architecture. Replaces the stable
+# lighthouse bundles first; binary-release artifacts in $(DIST) are left alone.
 dist-lighthouse: lighthouse-image
-	@find $(DIST) -maxdepth 1 -name 'friendsnet-lighthouse-*' -exec rm -rf {} +
+	@rm -rf $(DIST)/friendsnet-lighthouse-linux-*/
+	@rm -f $(DIST)/friendsnet-lighthouse-linux-*.tar.gz
 	@for arch in $(LIGHTHOUSE_ARCHES); do \
-	  name=friendsnet-lighthouse-$(VERSION)-linux-$$arch; \
+	  name=friendsnet-lighthouse-linux-$$arch; \
 	  dir=$(DIST)/$$name; \
 	  img=$$name.tar; \
 	  mkdir -p $$dir; \
 	  cp $(DIST)/lighthouse/$$img $$dir/$$img; \
 	  cp deploy/compose/lighthouse.yml $$dir/compose.yml; \
 	  cp deploy/compose/lighthouse.env.example $$dir/lighthouse.env.example; \
-	  sed -i "s|^FNL_IMAGE=.*|FNL_IMAGE=$(IMAGE_NAME):$(VERSION)-linux-$$arch|" $$dir/lighthouse.env.example; \
+	  sed -i "s|^FNL_IMAGE=.*|FNL_IMAGE=$(IMAGE_NAME):latest|" $$dir/lighthouse.env.example; \
 	  mkdir -p $$dir/docs; \
 	  (cd docs && find . -type f ! -name '*_test.go' -print | tar cf - -T -) | (cd $$dir/docs && tar xf -); \
 	  (cd $$dir && { echo $$img; echo compose.yml; echo lighthouse.env.example; find docs -type f; } | LC_ALL=C sort | xargs sha256sum > SHA256SUMS); \
@@ -103,7 +103,10 @@ test-lighthouse-image:
 # nfpm is optional; install from https://nfpm.goreleaser.com/ if you want deb/rpm.
 deb rpm:
 	@command -v nfpm >/dev/null || { echo "nfpm not installed" >&2; exit 1; }
-	VERSION=$(VERSION) nfpm package -f packaging/nfpm.yaml -p $@ -t $(DIST)
+	@mkdir -p $(DIST)
+	@for arch in $(ARCHES); do \
+	  ARCH=$$arch VERSION=$(VERSION) nfpm package -f packaging/nfpm.yaml -p $@ -t $(DIST)/friendsnet-linux-$$arch.$@ || exit 1; \
+	done
 
 install-check: build
 	./$(BIN)/fnd version

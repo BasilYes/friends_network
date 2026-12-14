@@ -1,6 +1,6 @@
-# Production lighthouse service. Load the release image first
-# (`docker load -i friendsnet-lighthouse-<version>-linux-<arch>.tar`) or build it
-# with `make lighthouse-image`, then copy `lighthouse.env.example` to `.env` and
+# Production lighthouse service. Load the `latest` release image first
+# (`docker load -i friendsnet-lighthouse-linux-<arch>.tar`) or build it with
+# `make lighthouse-image`, then copy `lighthouse.env.example` to `.env` and
 # edit it before `docker compose up -d`.
 #
 # The admin endpoint binds container loopback only and is never published; use

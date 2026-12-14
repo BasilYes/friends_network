@@ -59,9 +59,14 @@ make dist-lighthouse  # offline lighthouse bundles under dist/ (cleans stale lig
 - If wire types or API behavior change, update the owning call page under `docs/units/*/calls/`, the matching `docs/shared/` format page, and the call index `docs/shared/api.md`, plus the fixtures in `docs/examples/`. `docs/docs_test.go` parses those examples and verifies rendered exposure, and `docs/layout_test.go` checks the index and links, so stale examples or pages fail tests.
 - Keep API version compatibility explicit (`apiv1.Version` / advertised supported versions); incompatible agents must receive an actionable `incompatible_version` error.
 
+## Versioning
+
+- The root `VERSION` file is the release version source of truth (MAJOR.MINOR.PATCH, initially `1.0.0`); the Makefile reads it and stamps it into `fnd`, `fn`, and `fnl`. A Go test validates its format.
+- Every OpenSpec change must update `VERSION` with semantic versioning: breaking changes increment major and reset minor/patch to zero; new capabilities or features increment minor and reset patch to zero; fixes, documentation, and tooling changes increment patch.
+
 ## Deployment notes
 
-- `make dist` outputs `dist/friendsnet-<version>-linux-<arch>/` directories and tarballs. `deploy/install.sh` defaults to `SRC=dist` and expects flat binaries there; after `make build` use `SRC=bin`, or point `SRC` at the extracted/versioned directory.
+- `make dist` outputs `dist/friendsnet-linux-<arch>/` directories and `dist/friendsnet-linux-<arch>.tar.gz` tarballs. `deploy/install.sh` defaults to `SRC=dist` and expects flat binaries there; after `make build` use `SRC=bin`, or point `SRC` at the extracted directory.
 - Provider needs no inbound public port. A public lighthouse needs claim/tunnel TCP, the configured transfer TCP range, and Nebula UDP opened in the host firewall; systemd units are in `deploy/systemd/`.
 
 ## OpenSpec

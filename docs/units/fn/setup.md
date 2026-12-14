@@ -18,7 +18,7 @@ sudo deploy/install.sh
 or with a release tree:
 
 ```bash
-sudo SRC=dist/friendsnet-<version>-linux-amd64 deploy/install.sh
+sudo SRC=dist/friendsnet-linux-amd64 deploy/install.sh
 ```
 
 It places `friendsnet-agent.service` and `friendsnet-nebula@.service` in
