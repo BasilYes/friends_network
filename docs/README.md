@@ -12,7 +12,8 @@ Four doors, one fact per page, links everywhere else.
 ## Where to start
 
 - **Operator deploying a mesh:** [user/getting-started.md](user/getting-started.md),
-  then the provider, lighthouse, and agent setup pages.
+  then the provider, lighthouse, and agent setup pages. Every built-in default
+  is collected in [user/defaults.md](user/defaults.md).
 - **Integrator or implementer:** [shared/api.md](shared/api.md) for every call,
   [shared/framing.md](shared/framing.md) for the two framings, and the owner page
   for the interface you are implementing.

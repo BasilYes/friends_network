@@ -87,20 +87,24 @@ func TestAdminCSRFProtection(t *testing.T) {
 
 // TestAdminOriginCheck covers the defense-in-depth origin rejection: a
 // state-changing request with a foreign Origin is rejected even with a valid
-// token.
+// token, while an opaque Origin: null proceeds only with same-origin Fetch
+// Metadata.
 func TestAdminOriginCheck(t *testing.T) {
 	svc, srv, h := newAdminConsole(t)
 	ctx := context.Background()
 	cookie := loginCookie(t, h, svc)
 	csrf := csrfFor(srv, cookie)
 
-	post := func(origin string) *httptest.ResponseRecorder {
-		form := url.Values{"name": {"origin-net"}}
+	post := func(name, origin, secFetchSite string) *httptest.ResponseRecorder {
+		form := url.Values{"name": {name}}
 		form.Set("csrf", csrf)
 		r := httptest.NewRequest(http.MethodPost, "/networks", strings.NewReader(form.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		if origin != "" {
 			r.Header.Set("Origin", origin)
+		}
+		if secFetchSite != "" {
+			r.Header.Set("Sec-Fetch-Site", secFetchSite)
 		}
 		r.AddCookie(cookie)
 		rec := httptest.NewRecorder()
@@ -109,32 +113,82 @@ func TestAdminOriginCheck(t *testing.T) {
 	}
 
 	t.Run("foreign origin is rejected", func(t *testing.T) {
-		rec := post("http://evil.example")
+		rec := post("foreign-net", "http://evil.example", "")
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("status = %d, want 403", rec.Code)
 		}
-		if _, err := svc.Store().GetNetworkByName(ctx, "origin-net"); err == nil {
+		if _, err := svc.Store().GetNetworkByName(ctx, "foreign-net"); err == nil {
 			t.Fatal("foreign-origin request still mutated state")
 		}
 	})
 
 	t.Run("matching origin proceeds", func(t *testing.T) {
-		rec := post("http://" + "example.com")
+		rec := post("matching-net", "http://example.com", "")
 		if rec.Code != http.StatusSeeOther {
 			t.Fatalf("status = %d, want 303 (body %q)", rec.Code, bodyOf(rec))
 		}
-		if _, err := svc.Store().GetNetworkByName(ctx, "origin-net"); err != nil {
+		if _, err := svc.Store().GetNetworkByName(ctx, "matching-net"); err != nil {
 			t.Fatalf("same-origin request was rejected: %v", err)
 		}
 	})
 
 	t.Run("absent origin proceeds", func(t *testing.T) {
-		if _, err := svc.Store().GetNetworkByName(ctx, "origin-net"); err == nil {
-			t.Skip("network already created by the previous subtest")
-		}
-		rec := post("")
+		rec := post("absent-net", "", "")
 		if rec.Code != http.StatusSeeOther {
-			t.Fatalf("status = %d, want 303", rec.Code)
+			t.Fatalf("status = %d, want 303 (body %q)", rec.Code, bodyOf(rec))
+		}
+		if _, err := svc.Store().GetNetworkByName(ctx, "absent-net"); err != nil {
+			t.Fatalf("absent-origin request was rejected: %v", err)
 		}
 	})
+
+	t.Run("opaque origin with same-origin metadata proceeds", func(t *testing.T) {
+		rec := post("opaque-net", "null", "same-origin")
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("status = %d, want 303 (body %q)", rec.Code, bodyOf(rec))
+		}
+		if _, err := svc.Store().GetNetworkByName(ctx, "opaque-net"); err != nil {
+			t.Fatalf("opaque origin with same-origin metadata was rejected: %v", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		meta    string
+		network string
+	}{
+		{"missing metadata", "", "opaque-missing-net"},
+		{"same-site metadata", "same-site", "opaque-same-site-net"},
+		{"cross-site metadata", "cross-site", "opaque-cross-site-net"},
+		{"none metadata", "none", "opaque-none-net"},
+	} {
+		t.Run("opaque origin with "+tc.name+" is rejected", func(t *testing.T) {
+			rec := post(tc.network, "null", tc.meta)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403 (body %q)", rec.Code, bodyOf(rec))
+			}
+			if _, err := svc.Store().GetNetworkByName(ctx, tc.network); err == nil {
+				t.Fatal("rejected opaque-origin request still mutated state")
+			}
+		})
+	}
+
+	t.Run("login with opaque origin and same-origin metadata succeeds", func(t *testing.T) {
+		r := loginPost("password123", totpFor(t, svc))
+		r.Header.Set("Origin", "null")
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		res := rec.Result()
+		if res.StatusCode != http.StatusSeeOther {
+			t.Fatalf("status = %d, want 303 (body %q)", res.StatusCode, bodyOf(rec))
+		}
+		for _, c := range res.Cookies() {
+			if c.Name == sessionCookie && c.Value != "" {
+				return
+			}
+		}
+		t.Fatal("opaque-origin login did not set a session cookie")
+	})
 }
+
