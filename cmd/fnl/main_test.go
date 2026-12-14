@@ -346,7 +346,7 @@ func TestInitUDPPortAlias(t *testing.T) {
 		t.Fatalf("alias range = %d-%d", cfg.UDPPortStart, cfg.UDPPortEnd)
 	}
 	if err := runInit([]string{"--dir", t.TempDir(), "--public-host", "127.0.0.1", "--yes", "--no-service",
-		"--udp-port", "5555", "--udp-port-start", "6001"}, strings.NewReader(""), &out, &errOut); err == nil {
+		"--udp-port", "5555", "--udp-port-start", "6000"}, strings.NewReader(""), &out, &errOut); err == nil {
 		t.Fatal("conflicting udp port flags accepted")
 	}
 }
@@ -416,7 +416,7 @@ func captureStdout(t *testing.T, fn func() error) string {
 
 func TestStatusListsBindingsAndGuidance(t *testing.T) {
 	status := `{"instance_id":"lh","name":"lh1","public_host":"127.0.0.1",` +
-		`"udp_port_start":6001,"udp_port_end":6016,"claim_ready":false,` +
+		`"udp_port_start":6000,"udp_port_end":6100,"claim_ready":false,` +
 		`"claim_require_approval":true,"bindings":[],"pending_claims":[]}`
 	var response string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -430,18 +430,18 @@ func TestStatusListsBindingsAndGuidance(t *testing.T) {
 	if !strings.Contains(out, "bindings: none; run `fnl claim code`") {
 		t.Fatalf("missing no-provider guidance:\n%s", out)
 	}
-	if !strings.Contains(out, "udp range: 6001-6016") || !strings.Contains(out, "claim approval: required") {
+	if !strings.Contains(out, "udp range: 6000-6100") || !strings.Contains(out, "claim approval: required") {
 		t.Fatalf("status output:\n%s", out)
 	}
 
 	response = `{"instance_id":"lh","name":"lh1","public_host":"127.0.0.1",` +
-		`"udp_port_start":6001,"udp_port_end":6016,"claim_ready":true,` +
+		`"udp_port_start":6000,"udp_port_end":6100,"claim_ready":true,` +
 		`"claim_expiry":"2026-12-12T22:00:00Z","bindings":[` +
 		`{"id":"bind_one","provider_id":"pr","provider_name":"Alice","network_id":"nw","network_name":"family",` +
-		`"control_plane_fingerprint":"fp","transfer_port":20000,"transfer_address":"lh:20000","udp_port":6001,` +
+		`"control_plane_fingerprint":"fp","transfer_port":20000,"transfer_address":"lh:20000","udp_port":6000,` +
 		`"tunnel_online":true,"provisioned":true,"last_provision":"2026-12-12T21:00:00Z"}],"pending_claims":[]}`
 	out = captureStdout(t, func() error { return cmdStatus([]string{"--dir", dir}) })
-	for _, want := range []string{"binding: bind_one provider=Alice (pr) network=family", "udp: 6001", "tunnel online: true"} {
+	for _, want := range []string{"binding: bind_one provider=Alice (pr) network=family", "udp: 6000", "tunnel online: true"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("status output misses %q:\n%s", want, out)
 		}

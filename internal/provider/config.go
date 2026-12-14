@@ -57,7 +57,7 @@ func DefaultConfig(name string) Config {
 		ProviderName:      name,
 		AdminAddr:         "127.0.0.1:8444",
 		CertLifetimeDays:  90,
-		CAExpiryDays:      3650,
+		CAExpiryDays:      365,
 		ExpiryWarnDays:    14,
 		StaleAfterSeconds: 7200,
 	}
@@ -77,7 +77,7 @@ func LoadConfig(path string) (*Config, error) {
 		c.CertLifetimeDays = 90
 	}
 	if c.CAExpiryDays <= 0 {
-		c.CAExpiryDays = 3650
+		c.CAExpiryDays = 365
 	}
 	if c.ExpiryWarnDays <= 0 {
 		c.ExpiryWarnDays = 14

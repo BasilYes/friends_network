@@ -23,7 +23,7 @@ certificate. It never mints a claim code.
 fnl init --public-host HOST [flags]
 fnl init --yes --no-service --name lh1 --public-host lh1.example.net \
   --claim-port 9443 --transfer-start 20000 --transfer-end 20100 \
-  --udp-port-start 6001 --udp-port-end 6016
+  --udp-port-start 6000 --udp-port-end 6100
 ```
 
 | Flag | Meaning |
@@ -35,7 +35,7 @@ fnl init --yes --no-service --name lh1 --public-host lh1.example.net \
 | `--admin-addr ADDR` | Admin listener address; default `127.0.0.1:9444`. |
 | `--claim-port N` | Claim/tunnel TCP port; default `9443`. |
 | `--transfer-start N`, `--transfer-end N` | Transfer TCP range; default `20000-20100`. |
-| `--udp-port-start N`, `--udp-port-end N` | Per-binding Nebula UDP range; default `6001-6016`. Setting only one end collapses the range to that port. |
+| `--udp-port-start N`, `--udp-port-end N` | Per-binding Nebula UDP range; default `6000-6100`. Setting only one end collapses the range to that port. |
 | `--udp-port N` | Deprecated alias for a one-port UDP range; cannot be combined with the range flags. |
 | `--nebula-mode MODE` | `auto`, `child`, or `systemd`. A service install forces `child`. |
 | `--yes` | Never prompt. |

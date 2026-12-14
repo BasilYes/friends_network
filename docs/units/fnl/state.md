@@ -59,7 +59,7 @@ the tables, and the cache survives provider outages and lighthouse restarts.
 | --- | --- | --- | --- |
 | Claim/tunnel TCP | `9443` | public | Provider claims and provider tunnels. |
 | Transfer TCP | `20000-20100` | public | One port per binding; host state and enrollment. |
-| Nebula UDP | `6001-6016` | public | One port per binding; Nebula discovery for that binding. |
+| Nebula UDP | `6000-6100` | public | One port per binding; Nebula discovery for that binding. |
 | Admin HTTP | `127.0.0.1:9444` | loopback only | Operator status, claim decisions, revoke. |
 
 Each claim allocates the next free transfer and UDP port. The transfer address

@@ -35,7 +35,7 @@ Non-interactive setup:
 fnl init --yes --no-service \
   --name lh1 --public-host lh1.example.net \
   --claim-port 9443 --transfer-start 20000 --transfer-end 20100 \
-  --udp-port-start 6001 --udp-port-end 6016
+  --udp-port-start 6000 --udp-port-end 6100
 ```
 
 | Flag | Meaning |
@@ -47,7 +47,7 @@ fnl init --yes --no-service \
 | `--admin-addr ADDR` | Admin listener address; default `127.0.0.1:9444`. |
 | `--claim-port N` | Claim/tunnel TCP port; default `9443`. |
 | `--transfer-start`, `--transfer-end` | Transfer TCP range; default `20000-20100`. |
-| `--udp-port-start`, `--udp-port-end` | Per-binding Nebula UDP range; default `6001-6016`. One end alone collapses the range. |
+| `--udp-port-start`, `--udp-port-end` | Per-binding Nebula UDP range; default `6000-6100`. One end alone collapses the range. |
 | `--udp-port N` | Deprecated one-port alias. |
 | `--nebula-mode MODE` | `auto`, `child`, or `systemd`; a service install forces `child`. |
 | `--yes` | Never prompt. |

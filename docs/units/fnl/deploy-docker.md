@@ -41,7 +41,7 @@ docker run --rm --entrypoint id     <image>
 | `FNL_NAME` | `lighthouse` | Instance name shown by `fnl status`. |
 | `FNL_CLAIM_PORT` | `9443` | Claim/tunnel TCP port; host and container numbers are identical. |
 | `FNL_TRANSFER_PORT_START` / `FNL_TRANSFER_PORT_END` | `20000` / `20100` | Transfer TCP range, one port per binding. |
-| `FNL_UDP_PORT_START` / `FNL_UDP_PORT_END` | `6001` / `6016` | Nebula UDP range, one port per binding. |
+| `FNL_UDP_PORT_START` / `FNL_UDP_PORT_END` | `6000` / `6100` | Nebula UDP range, one port per binding. |
 | `FNL_TRANSFER_PORT` | — | Deprecated single-port alias. |
 | `FNL_UDP_PORT` | — | Deprecated single-port alias. |
 | `FNL_AUTO_INIT` | `1` | Set to `0` to refuse first-run initialization. |
@@ -87,8 +87,8 @@ docker compose run --rm lighthouse fnl init \
   --claim-addr "0.0.0.0:$FNL_CLAIM_PORT" --claim-port "$FNL_CLAIM_PORT" \
   --transfer-start "${FNL_TRANSFER_PORT_START:-20000}" \
   --transfer-end "${FNL_TRANSFER_PORT_END:-20100}" \
-  --udp-port-start "${FNL_UDP_PORT_START:-6001}" \
-  --udp-port-end "${FNL_UDP_PORT_END:-6016}" --yes --no-service
+  --udp-port-start "${FNL_UDP_PORT_START:-6000}" \
+  --udp-port-end "${FNL_UDP_PORT_END:-6100}" --yes --no-service
 docker compose up -d
 ```
 
@@ -178,7 +178,7 @@ alone does **not** filter traffic that Docker DNATs to a published port. Use one
 of:
 
 - **Cloud firewall / security group (preferred).** Allow inbound TCP `9443`,
-  TCP `20000-20100`, and UDP `6001-6016` from anywhere, and nothing else. The
+  TCP `20000-20100`, and UDP `6000-6100` from anywhere, and nothing else. The
   admin port is not published, so it needs no rule.
 - **`DOCKER-USER` chain** when filtering on the host. Insert explicit accept rules
   for the three ranges before Docker's rules and scope any drop rule so it does
@@ -187,7 +187,7 @@ of:
   ```bash
   sudo iptables -I DOCKER-USER -p tcp --dport 9443        -j ACCEPT
   sudo iptables -I DOCKER-USER -p tcp --dport 20000:20100 -j ACCEPT
-  sudo iptables -I DOCKER-USER -p udp --dport 6001:6016   -j ACCEPT
+  sudo iptables -I DOCKER-USER -p udp --dport 6000:6100   -j ACCEPT
   ```
 
   `DOCKER-USER` rules are not persisted across reboots; save them with your
@@ -240,7 +240,7 @@ services:
     ports:
       - "[::]:${FNL_CLAIM_PORT:-9443}:${FNL_CLAIM_PORT:-9443}/tcp"
       - "[::]:${FNL_TRANSFER_PORT_START:-20000}-${FNL_TRANSFER_PORT_END:-20100}:${FNL_TRANSFER_PORT_START:-20000}-${FNL_TRANSFER_PORT_END:-20100}/tcp"
-      - "[::]:${FNL_UDP_PORT_START:-6001}-${FNL_UDP_PORT_END:-6016}:${FNL_UDP_PORT_START:-6001}-${FNL_UDP_PORT_END:-6016}/udp"
+      - "[::]:${FNL_UDP_PORT_START:-6000}-${FNL_UDP_PORT_END:-6100}:${FNL_UDP_PORT_START:-6000}-${FNL_UDP_PORT_END:-6100}/udp"
 ```
 
 Set `FNL_PUBLIC_HOST` to the IPv6 address or an AAAA hostname. Providers and
@@ -267,7 +267,7 @@ FNL_NAME=alice-family
 FNL_CLAIM_PORT=9443
 FNL_TRANSFER_PORT_START=20000
 FNL_TRANSFER_PORT_END=20010
-FNL_UDP_PORT_START=6001
+FNL_UDP_PORT_START=6000
 FNL_UDP_PORT_END=6010
 
 # bob.env

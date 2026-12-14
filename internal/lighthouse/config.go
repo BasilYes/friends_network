@@ -73,7 +73,7 @@ func DefaultConfig(name, publicHost string) Config {
 		Name: name, PublicHost: publicHost,
 		ClaimAddr: "0.0.0.0:9443", AdminAddr: "127.0.0.1:9444",
 		ClaimPort: 9443, TransferPortStart: 20000, TransferPortEnd: 20100,
-		UDPPortStart: 6001, UDPPortEnd: 6016, NebulaMode: NebulaModeAuto,
+		UDPPortStart: 6000, UDPPortEnd: 6100, NebulaMode: NebulaModeAuto,
 	}
 }
 
@@ -131,8 +131,8 @@ func (c *Config) ApplyDefaults() {
 			c.UDPPortStart = c.UDPPort
 			c.UDPPortEnd = c.UDPPort
 		} else {
-			c.UDPPortStart = 6001
-			c.UDPPortEnd = 6016
+			c.UDPPortStart = 6000
+			c.UDPPortEnd = 6100
 		}
 	}
 	if c.UDPPortStart == 0 {

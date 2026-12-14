@@ -25,8 +25,8 @@ services:
       FNL_CLAIM_PORT: ${FNL_CLAIM_PORT:-9443}
       FNL_TRANSFER_PORT_START: ${FNL_TRANSFER_PORT_START:-20000}
       FNL_TRANSFER_PORT_END: ${FNL_TRANSFER_PORT_END:-20100}
-      FNL_UDP_PORT_START: ${FNL_UDP_PORT_START:-6001}
-      FNL_UDP_PORT_END: ${FNL_UDP_PORT_END:-6016}
+      FNL_UDP_PORT_START: ${FNL_UDP_PORT_START:-6000}
+      FNL_UDP_PORT_END: ${FNL_UDP_PORT_END:-6100}
       FNL_AUTO_INIT: ${FNL_AUTO_INIT:-1}
     ports:
       # Host and container numbers are identical: transfer endpoints and Nebula
@@ -34,7 +34,7 @@ services:
       # one UDP port are allocated per provider/network binding.
       - "${FNL_CLAIM_PORT:-9443}:${FNL_CLAIM_PORT:-9443}/tcp"
       - "${FNL_TRANSFER_PORT_START:-20000}-${FNL_TRANSFER_PORT_END:-20100}:${FNL_TRANSFER_PORT_START:-20000}-${FNL_TRANSFER_PORT_END:-20100}/tcp"
-      - "${FNL_UDP_PORT_START:-6001}-${FNL_UDP_PORT_END:-6016}:${FNL_UDP_PORT_START:-6001}-${FNL_UDP_PORT_END:-6016}/udp"
+      - "${FNL_UDP_PORT_START:-6000}-${FNL_UDP_PORT_END:-6100}:${FNL_UDP_PORT_START:-6000}-${FNL_UDP_PORT_END:-6100}/udp"
     volumes:
       - lighthouse-state:/var/lib/friendsnet/lighthouse
     tmpfs:

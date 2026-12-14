@@ -48,13 +48,13 @@ func TestAdminAddrDefaultsToLoopback(t *testing.T) {
 }
 
 func TestUDPPortRangeDefaultsMigrationAndValidation(t *testing.T) {
-	if c := DefaultConfig("lh", "lh.example"); c.UDPPortStart != 6001 || c.UDPPortEnd != 6016 {
+	if c := DefaultConfig("lh", "lh.example"); c.UDPPortStart != 6000 || c.UDPPortEnd != 6100 {
 		t.Fatalf("default UDP range = %d-%d", c.UDPPortStart, c.UDPPortEnd)
 	}
 	// An empty config applies the default range.
 	c := Config{PublicHost: "lh.example"}
 	c.ApplyDefaults()
-	if c.UDPPortStart != 6001 || c.UDPPortEnd != 6016 {
+	if c.UDPPortStart != 6000 || c.UDPPortEnd != 6100 {
 		t.Fatalf("applied defaults = %d-%d", c.UDPPortStart, c.UDPPortEnd)
 	}
 	if err := c.Validate(); err != nil {

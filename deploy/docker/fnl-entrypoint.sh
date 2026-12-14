@@ -14,8 +14,8 @@ public_host=${FNL_PUBLIC_HOST:-}
 claim_port=${FNL_CLAIM_PORT:-9443}
 transfer_start=${FNL_TRANSFER_PORT_START:-20000}
 transfer_end=${FNL_TRANSFER_PORT_END:-20100}
-udp_start=${FNL_UDP_PORT_START:-6001}
-udp_end=${FNL_UDP_PORT_END:-6016}
+udp_start=${FNL_UDP_PORT_START:-6000}
+udp_end=${FNL_UDP_PORT_END:-6100}
 auto_init=${FNL_AUTO_INIT:-1}
 
 # Deprecated single-port aliases.
