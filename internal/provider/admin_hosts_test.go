@@ -8,9 +8,11 @@ import (
 	"time"
 )
 
-// TestAdminHostsListing covers status visibility, expiry warnings, and the
-// network filter on the hosts page.
-func TestAdminHostsListing(t *testing.T) {
+// TestAdminHostsInNetworkSections covers status visibility, expiry
+// warnings, and last-seen and applied-revision columns on the console's
+// per-network host rows. Every network's hosts are visible by scrolling;
+// a host never appears in another network's section.
+func TestAdminHostsInNetworkSections(t *testing.T) {
 	f := seedConsole(t)
 	ctx := context.Background()
 	now := time.Now()
@@ -52,28 +54,29 @@ func TestAdminHostsListing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rec := consoleGet(f.h, f.cookie, "/hosts")
+	rec := consoleGet(f.h, f.cookie, "/")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
 	body := bodyOf(rec)
+	family := sectionOf(t, body, "network-family")
 	// Stale and revoked rows are distinguishable from active ones.
 	for _, status := range []string{"active", "stale", "revoked"} {
-		if !strings.Contains(body, ">"+status+"<") {
-			t.Errorf("status %q not visible in listing", status)
+		if !strings.Contains(family, ">"+status+"<") {
+			t.Errorf("status %q not visible in the section", status)
 		}
 	}
-	if !strings.Contains(body, "expiring") {
-		t.Error("expiry warning not visible in listing")
+	if !strings.Contains(family, "expiring") {
+		t.Error("expiry warning not visible in the section")
 	}
-	if !strings.Contains(body, "Applied revision") || !strings.Contains(body, "Last seen") {
-		t.Error("listing lacks last-seen or applied-revision columns")
+	if !strings.Contains(family, "Applied revision") || !strings.Contains(family, "Last seen") {
+		t.Error("section lacks last-seen or applied-revision detail")
 	}
-	if !strings.Contains(body, "fresh-laptop") {
-		t.Error("listing lacks a seeded host row")
+	if !strings.Contains(family, "fresh-laptop") {
+		t.Error("section lacks a seeded host row")
 	}
 
-	// The network filter narrows results.
+	// Another network's host appears only in its own section.
 	other, err := f.svc.CreateNetwork(ctx, "othernet", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -88,24 +91,25 @@ func TestAdminHostsListing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rec = consoleGet(f.h, f.cookie, "/hosts?network=othernet")
+	rec = consoleGet(f.h, f.cookie, "/")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("filtered status = %d", rec.Code)
+		t.Fatalf("refreshed status = %d", rec.Code)
 	}
 	body = bodyOf(rec)
-	if !strings.Contains(body, "other-box") {
-		t.Error("filtered listing misses the other network's host")
+	if !strings.Contains(sectionOf(t, body, "network-othernet"), "other-box") {
+		t.Error("other network's section misses its own host")
 	}
 	for _, name := range []string{"fresh-laptop", "quiet-nas", "laptop"} {
-		if strings.Contains(body, name) {
-			t.Errorf("filtered listing still shows %q", name)
+		if strings.Contains(sectionOf(t, body, "network-othernet"), name) {
+			t.Errorf("other network's section still shows %q", name)
 		}
 	}
 }
 
-// TestAdminHostDetailAndGroups covers the host page and the groups editor,
-// which must confirm the certificate reissue and show the new expiry.
-func TestAdminHostDetailAndGroups(t *testing.T) {
+// TestAdminHostRowDetailAndGroups covers the expandable host row and the
+// groups editor, which must confirm the certificate reissue and show the
+// new expiry.
+func TestAdminHostRowDetailAndGroups(t *testing.T) {
 	f := seedConsole(t)
 	ctx := context.Background()
 
@@ -114,41 +118,47 @@ func TestAdminHostDetailAndGroups(t *testing.T) {
 	st, _ := mustEnroll(t, f.svc, f.net.ID, tok)
 	hostID := st.Membership.HostID
 
-	rec := consoleGet(f.h, f.cookie, "/hosts/"+hostID)
+	rec := consoleGet(f.h, f.cookie, "/")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
 	body := bodyOf(rec)
+	family := sectionOf(t, body, "network-family")
 	host, err := f.svc.store.GetHost(ctx, hostID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The row is an expandable details element anchored at its id.
+	if !strings.Contains(family, `<details class="row" id="host-`+hostID+`"`) {
+		t.Fatalf("host row missing or not expandable: %q", family)
 	}
 	for _, want := range []string{
 		host.CertFingerprint, "Overlay addresses", "Applied revision", "Transfer endpoint",
 		"Groups", "Revoke host",
 	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("host page missing %q", want)
+		if !strings.Contains(family, want) {
+			t.Errorf("host row detail missing %q", want)
 		}
 	}
 	for _, addr := range host.Addresses {
-		if !strings.Contains(body, addr) {
-			t.Errorf("host page missing address %q", addr)
+		if !strings.Contains(family, addr) {
+			t.Errorf("host row detail missing address %q", addr)
 		}
 	}
 	// The groups editor posts to the host's own route.
-	if !strings.Contains(body, `action="/hosts/`+hostID+`/groups"`) {
+	if !strings.Contains(family, `action="/hosts/`+hostID+`/groups"`) {
 		t.Error("groups editor missing or misrouted")
 	}
 
-	// Change the groups through the console.
+	// Change the groups through the console; the redirect lands expanded
+	// at the host's row.
 	rec = consolePost(f.h, f.cookie, f.csrf, "/hosts/"+hostID+"/groups", mapForm("groups", "admin, friends"))
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("groups status = %d", rec.Code)
 	}
 	loc := rec.Header().Get("Location")
-	if !strings.HasPrefix(loc, "/hosts/"+hostID) {
-		t.Fatalf("groups redirect = %q", loc)
+	if anchorOf(t, loc) != "host-"+hostID {
+		t.Fatalf("groups redirect = %q, want the host anchor", loc)
 	}
 	msg, errMsg := flashOf(t, loc)
 	if errMsg != "" {
@@ -169,11 +179,19 @@ func TestAdminHostDetailAndGroups(t *testing.T) {
 	if updated.CertFingerprint == host.CertFingerprint {
 		t.Fatal("certificate was not reissued: fingerprint unchanged")
 	}
+
+	// Following the redirect renders the outcome message next to the
+	// host's section.
+	rec = consoleGet(f.h, f.cookie, loc)
+	family = sectionOf(t, bodyOf(rec), "network-family")
+	if !strings.Contains(family, "certificate reissued") {
+		t.Fatalf("reissue confirmation not visible at the host's section: %q", family)
+	}
 }
 
 // TestAdminHostRevokeConfirmation covers the confirmation step: an
 // unconfirmed request does not mutate, a confirmed one revokes and states
-// the blocklist consequence.
+// the blocklist consequence at the host's row.
 func TestAdminHostRevokeConfirmation(t *testing.T) {
 	f := seedConsole(t)
 	ctx := context.Background()
@@ -186,8 +204,12 @@ func TestAdminHostRevokeConfirmation(t *testing.T) {
 		if rec.Code != http.StatusSeeOther {
 			t.Fatalf("status = %d", rec.Code)
 		}
-		if !strings.Contains(rec.Header().Get("Location"), "error=") {
-			t.Fatalf("location = %q", rec.Header().Get("Location"))
+		loc := rec.Header().Get("Location")
+		if anchorOf(t, loc) != "host-"+hostID {
+			t.Fatalf("location = %q, want the host anchor", loc)
+		}
+		if _, errMsg := flashOf(t, loc); errMsg == "" {
+			t.Fatalf("unconfirmed revocation not flashed: %q", loc)
 		}
 		host, err := f.svc.store.GetHost(ctx, hostID)
 		if err != nil {
@@ -203,7 +225,11 @@ func TestAdminHostRevokeConfirmation(t *testing.T) {
 		if rec.Code != http.StatusSeeOther {
 			t.Fatalf("status = %d", rec.Code)
 		}
-		msg, errMsg := flashOf(t, rec.Header().Get("Location"))
+		loc := rec.Header().Get("Location")
+		if anchorOf(t, loc) != "host-"+hostID {
+			t.Fatalf("location = %q, want the host anchor", loc)
+		}
+		msg, errMsg := flashOf(t, loc)
 		if errMsg != "" {
 			t.Fatalf("revocation failed: %q", errMsg)
 		}

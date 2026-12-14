@@ -65,7 +65,7 @@ func TestAdminNextProvisioningStep(t *testing.T) {
 
 // TestAdminOverviewGuidesProvisioning walks a provider through the
 // provisioning chain and asserts the overview's guided step and inventory
-// badges change at each stage.
+// counts change at each stage.
 func TestAdminOverviewGuidesProvisioning(t *testing.T) {
 	svc, srv, h := newAdminConsole(t)
 	cookie := loginCookie(t, h, svc)
@@ -164,8 +164,138 @@ func TestAdminOverviewGuidesProvisioning(t *testing.T) {
 	}
 }
 
+// sectionOf returns the console's rendered markup from one anchor onward,
+// bounded by the next network section when the anchor is a network's.
+func sectionOf(t *testing.T, body, anchor string) string {
+	t.Helper()
+	start := strings.Index(body, `id="`+anchor+`"`)
+	if start < 0 {
+		t.Fatalf("section %s missing from the console", anchor)
+	}
+	rest := body[start:]
+	end := len(rest)
+	if i := strings.Index(rest, `class="net-section"`); i > 0 && i < end {
+		end = i
+	}
+	return rest[:end]
+}
+
+// TestAdminConsoleRendersTwoNetworkSections is the composition table test:
+// with two networks seeded, the single console page renders each as a
+// complete section — its own prefixes, CA, lighthouse, hosts, and invites —
+// without the other network's objects bleeding in, and the counts strip
+// reflects the combined state.
+func TestAdminConsoleRendersTwoNetworkSections(t *testing.T) {
+	f := seedConsole(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	// A second network with a complete inventory of its own.
+	other, err := f.svc.CreateNetwork(ctx, "friends", []string{"admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCA, err := f.svc.store.GetActiveCA(ctx, other.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherLh := LighthouseRecord{ID: newID("lh"), InstanceID: newID("lhi"), NetworkID: other.ID, ProviderID: f.svc.provider.ID,
+		IdentityPubKey: "identity-2", TLSPin: "pin-2", TransferPort: 20001, TransferAddress: "lh2.example:20001",
+		UnderlayAddress: "lh2.example:4243", UDPPort: 4243, NebulaIPs: []string{"fd01::1/128"},
+		Status: "claimed", CreatedAt: now}
+	if err := f.svc.store.CreateLighthouse(ctx, otherLh); err != nil {
+		t.Fatal(err)
+	}
+	dev, err := f.svc.store.UpsertDevice(ctx, Device{ID: newID("dev"), ProviderID: f.svc.provider.ID,
+		APIPubKey: "device-key-2", Name: "nas", OS: "linux", Arch: "amd64", AgentVersion: "test",
+		CreatedAt: now, LastSeen: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherHost := Host{ID: newID("host"), NetworkID: other.ID, DeviceID: dev.ID, Name: "nas",
+		Addresses: []string{"10.1.0.9/24"}, CAID: otherCA.ID, CertFingerprint: "fp-nas",
+		Groups: []string{"admin"}, CertNotBefore: now, CertNotAfter: now.Add(90 * 24 * time.Hour),
+		LastSeen: now, CreatedAt: now, UpdatedAt: now}
+	if err := f.svc.store.CreateHost(ctx, otherHost); err != nil {
+		t.Fatal(err)
+	}
+	otherInv := Invite{ID: newID("inv"), NetworkID: other.ID, TokenHash: "hash-2",
+		ProposedName: "tablet", ExpiresAt: now.Add(48 * time.Hour), CreatedAt: now}
+	if err := f.svc.store.CreateInvite(ctx, otherInv); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := consoleGet(f.h, f.cookie, "/")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	body := bodyOf(rec)
+
+	familyCA, err := f.svc.store.GetActiveCA(ctx, f.net.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name     string
+		anchor   string
+		prefix   string
+		caFP     string
+		lhID     string
+		lhAddr   string
+		hostName string
+		invID    string
+		invName  string
+	}{
+		{name: "family", anchor: "network-family", prefix: f.net.PrefixV6, caFP: familyCA.Fingerprint,
+			lhID: f.lh.ID, lhAddr: f.lh.TransferAddress, hostName: "laptop", invID: f.invite.ID, invName: ""},
+		{name: "friends", anchor: "network-friends", prefix: other.PrefixV6, caFP: otherCA.Fingerprint,
+			lhID: otherLh.ID, lhAddr: otherLh.TransferAddress, hostName: "nas", invID: otherInv.ID, invName: "tablet"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			sec := sectionOf(t, body, tt.anchor)
+			for _, want := range []string{
+				`id="network-` + tt.name + `"`,
+				"Certificate authorities", "Lighthouses", "Hosts", "Invites", "Delete network",
+				tt.prefix, tt.caFP, tt.lhID, tt.lhAddr, tt.hostName, tt.invID,
+				`action="/networks/` + tt.name + `/delete"`,
+				`action="/lighthouses/claim"`, `action="/invites"`,
+			} {
+				if !strings.Contains(sec, want) {
+					t.Errorf("network %s section missing %q", tt.name, want)
+				}
+			}
+			if tt.invName != "" && !strings.Contains(sec, tt.invName) {
+				t.Errorf("network %s section missing invite name %q", tt.name, tt.invName)
+			}
+		})
+	}
+
+	// Neither section shows the other's objects.
+	family := sectionOf(t, body, "network-family")
+	friends := sectionOf(t, body, "network-friends")
+	for _, stranger := range []string{otherLh.ID, otherHost.ID, otherInv.ID, "nas"} {
+		if strings.Contains(family, stranger) {
+			t.Errorf("family section leaked the friends object %q", stranger)
+		}
+	}
+	for _, stranger := range []string{f.lh.ID, f.host.ID, f.invite.ID, "laptop"} {
+		if strings.Contains(friends, stranger) {
+			t.Errorf("friends section leaked the family object %q", stranger)
+		}
+	}
+
+	// The counts strip reflects the combined state.
+	for _, want := range []string{"Networks", "Lighthouses", "Active hosts", "Usable invites"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("counts strip missing %q", want)
+		}
+	}
+}
+
 // TestAdminNetworksCreate covers the explicit create form: validation errors
-// render inline without redirect loops, and a success lands in the list.
+// render inline without redirect loops, and a success lands at the new
+// network's section anchor.
 func TestAdminNetworksCreate(t *testing.T) {
 	svc, srv, h := newAdminConsole(t)
 	cookie := loginCookie(t, h, svc)
@@ -205,63 +335,38 @@ func TestAdminNetworksCreate(t *testing.T) {
 		}
 	})
 
-	t.Run("success appears in the list", func(t *testing.T) {
+	t.Run("success lands at the new section", func(t *testing.T) {
 		rec := consolePost(h, cookie, csrf, "/networks", mapForm("name", "friends", "groups", "alpha, beta"))
 		if rec.Code != http.StatusSeeOther {
 			t.Fatalf("status = %d", rec.Code)
 		}
-		if !strings.Contains(rec.Header().Get("Location"), "message=") {
-			t.Fatalf("location = %q", rec.Header().Get("Location"))
+		loc := rec.Header().Get("Location")
+		if anchorOf(t, loc) != "network-friends" {
+			t.Fatalf("location = %q, want the network-friends anchor", loc)
 		}
-		rec = consoleGet(h, cookie, "/networks")
+		if _, errMsg := flashOf(t, loc); errMsg != "" {
+			t.Fatalf("create failed: %q", errMsg)
+		}
+		rec = consoleGet(h, cookie, loc)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("list status = %d", rec.Code)
+			t.Fatalf("console status = %d", rec.Code)
 		}
 		body := bodyOf(rec)
+		if !strings.Contains(body, `id="network-friends"`) {
+			t.Fatalf("created network missing from console: %q", body)
+		}
 		if !strings.Contains(body, ">friends<") {
-			t.Fatalf("created network missing from list: %q", body)
+			t.Fatalf("section index lacks the network label: %q", body)
 		}
 		// The explicit create form is a form, not free-text dashboard input.
 		if !strings.Contains(body, `action="/networks"`) {
-			t.Fatal("networks page lacks the explicit create form")
+			t.Fatal("console lacks the explicit create form")
 		}
 	})
 }
 
-// TestAdminNetworkDetail covers the network page's sections and the
-// not-found page for unknown names.
-func TestAdminNetworkDetail(t *testing.T) {
-	f := seedConsole(t)
-
-	rec := consoleGet(f.h, f.cookie, "/networks/family")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d", rec.Code)
-	}
-	body := bodyOf(rec)
-	for _, section := range []string{
-		"Certificate authorities", "Lighthouses", "Hosts", "Invites", "Delete network",
-	} {
-		if !strings.Contains(body, section) {
-			t.Errorf("network page missing section %q", section)
-		}
-	}
-	for _, want := range []string{f.net.PrefixV6, f.net.PrefixV4, "admin"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("network page missing %q", want)
-		}
-	}
-
-	rec = consoleGet(f.h, f.cookie, "/networks/does-not-exist")
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("unknown network status = %d, want 404", rec.Code)
-	}
-	if !strings.Contains(bodyOf(rec), "no network named") {
-		t.Fatalf("unknown network page = %q", bodyOf(rec))
-	}
-}
-
 // TestAdminNetworkDelete covers typed confirmation, the backend refusal
-// naming active hosts, and successful deletion.
+// naming active hosts, and successful deletion landing back on the page.
 func TestAdminNetworkDelete(t *testing.T) {
 	f := seedConsole(t)
 
@@ -271,8 +376,11 @@ func TestAdminNetworkDelete(t *testing.T) {
 			t.Fatalf("status = %d", rec.Code)
 		}
 		loc := rec.Header().Get("Location")
-		if !strings.HasPrefix(loc, "/networks/family") || !strings.Contains(loc, "error=") {
-			t.Fatalf("location = %q", loc)
+		if anchorOf(t, loc) != "network-family" {
+			t.Fatalf("location = %q, want the network-family anchor", loc)
+		}
+		if _, errMsg := flashOf(t, loc); errMsg == "" {
+			t.Fatalf("refusal not flashed: %q", loc)
 		}
 		if _, err := f.svc.store.GetNetworkByName(context.Background(), "family"); err != nil {
 			t.Fatal("network deleted despite wrong typed value")
@@ -285,12 +393,13 @@ func TestAdminNetworkDelete(t *testing.T) {
 			t.Fatalf("status = %d", rec.Code)
 		}
 		loc := rec.Header().Get("Location")
-		if !strings.Contains(loc, "error=") {
+		_, errMsg := flashOf(t, loc)
+		if errMsg == "" {
 			t.Fatalf("refusal not flashed: %q", loc)
 		}
 		// The flash names the hosts that block the deletion.
-		if !strings.Contains(loc, "laptop") {
-			t.Fatalf("refusal does not name the active host: %q", loc)
+		if !strings.Contains(errMsg, "laptop") {
+			t.Fatalf("refusal does not name the active host: %q", errMsg)
 		}
 		if _, err := f.svc.store.GetNetworkByName(context.Background(), "family"); err != nil {
 			t.Fatal("network deleted despite active hosts")
@@ -313,8 +422,11 @@ func TestAdminNetworkDelete(t *testing.T) {
 			t.Fatalf("status = %d", rec.Code)
 		}
 		loc := rec.Header().Get("Location")
-		if !strings.HasPrefix(loc, "/networks") || !strings.Contains(loc, "message=") {
-			t.Fatalf("location = %q", loc)
+		if anchorOf(t, loc) != "overview" {
+			t.Fatalf("location = %q, want the overview anchor", loc)
+		}
+		if msg, _ := flashOf(t, loc); msg == "" {
+			t.Fatalf("delete success not flashed: %q", loc)
 		}
 		if _, err := f.svc.store.GetNetwork(context.Background(), net.ID); err == nil {
 			t.Fatal("network still present after delete")
@@ -322,9 +434,9 @@ func TestAdminNetworkDelete(t *testing.T) {
 	})
 }
 
-// TestAdminCALifecycle covers CA visibility on the network page, rotation
-// messages naming the successor and trust bundle, and retirement refusals
-// naming the dependent hosts.
+// TestAdminCALifecycle covers CA visibility on the network section,
+// rotation messages naming the successor and trust bundle, and retirement
+// refusals naming the dependent hosts.
 func TestAdminCALifecycle(t *testing.T) {
 	f := seedConsole(t)
 	ctx := context.Background()
@@ -341,18 +453,19 @@ func TestAdminCALifecycle(t *testing.T) {
 	}
 
 	t.Run("both CAs render with labels", func(t *testing.T) {
-		rec := consoleGet(f.h, f.cookie, "/networks/family")
+		rec := consoleGet(f.h, f.cookie, "/")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d", rec.Code)
 		}
 		body := bodyOf(rec)
-		if !strings.Contains(body, old.Fingerprint) || !strings.Contains(body, successor.Fingerprint) {
-			t.Fatal("network page does not show both CA fingerprints")
+		family := sectionOf(t, body, "network-family")
+		if !strings.Contains(family, old.Fingerprint) || !strings.Contains(family, successor.Fingerprint) {
+			t.Fatal("network section does not show both CA fingerprints")
 		}
-		if !strings.Contains(body, ">active<") {
+		if !strings.Contains(family, ">active<") {
 			t.Fatal("active CA label missing")
 		}
-		if !strings.Contains(body, ">predecessor<") {
+		if !strings.Contains(family, ">predecessor<") {
 			t.Fatal("predecessor CA label missing")
 		}
 	})
@@ -367,7 +480,11 @@ func TestAdminCALifecycle(t *testing.T) {
 		if rec.Code != http.StatusSeeOther {
 			t.Fatalf("status = %d", rec.Code)
 		}
-		msg, errMsg := flashOf(t, rec.Header().Get("Location"))
+		loc := rec.Header().Get("Location")
+		if anchorOf(t, loc) != "network-rotating" {
+			t.Fatalf("rotate redirect = %q, want the network-rotating anchor", loc)
+		}
+		msg, errMsg := flashOf(t, loc)
 		if errMsg != "" {
 			t.Fatalf("rotate failed: %q", errMsg)
 		}
@@ -414,16 +531,17 @@ func TestAdminCALifecycle(t *testing.T) {
 		if rec.Code != http.StatusSeeOther {
 			t.Fatalf("status = %d", rec.Code)
 		}
-		_, errMsg := flashOf(t, rec.Header().Get("Location"))
+		loc := rec.Header().Get("Location")
+		_, errMsg := flashOf(t, loc)
 		if errMsg == "" {
-			t.Fatalf("retire refusal not flashed: %q", rec.Header().Get("Location"))
+			t.Fatalf("retire refusal not flashed: %q", loc)
 		}
 		if !strings.Contains(errMsg, "old-box") {
 			t.Fatalf("retire refusal does not name the dependent host: %q", errMsg)
 		}
 		// The predecessor is still in the bundle.
-		rec = consoleGet(f.h, f.cookie, "/networks/family")
-		if !strings.Contains(bodyOf(rec), ">predecessor<") {
+		rec = consoleGet(f.h, f.cookie, "/")
+		if !strings.Contains(sectionOf(t, bodyOf(rec), "network-family"), ">predecessor<") {
 			t.Fatal("predecessor retired despite live dependents")
 		}
 	})
@@ -441,7 +559,10 @@ func TestAdminCALifecycle(t *testing.T) {
 			t.Fatalf("status = %d", rec.Code)
 		}
 		loc := rec.Header().Get("Location")
-		if !strings.Contains(loc, "message=") || !strings.Contains(loc, "retired") {
+		if anchorOf(t, loc) != "network-clean" {
+			t.Fatalf("retire redirect = %q, want the network-clean anchor", loc)
+		}
+		if msg, _ := flashOf(t, loc); !strings.Contains(msg, "retired") {
 			t.Fatalf("retire success message missing: %q", loc)
 		}
 		cas, err := f.svc.store.ListCAs(ctx, net2.ID)

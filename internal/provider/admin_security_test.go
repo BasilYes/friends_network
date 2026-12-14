@@ -79,7 +79,7 @@ func TestAdminCSRFProtection(t *testing.T) {
 	})
 
 	t.Run("GET requests do not need a token", func(t *testing.T) {
-		if rec := consoleGet(h, cookie, "/networks"); rec.Code != http.StatusOK {
+		if rec := consoleGet(h, cookie, "/"); rec.Code != http.StatusOK {
 			t.Fatalf("GET with no token: status %d", rec.Code)
 		}
 	})

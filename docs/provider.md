@@ -105,31 +105,40 @@ The admin console is the loopback web interface at `http://127.0.0.1:8444`.
 Sign in with the admin password and a current TOTP code. The listener binds
 loopback only and is never exposed through a lighthouse transfer endpoint;
 for remote administration, forward the port over SSH. The console serves its
-own templates, stylesheet, and script from the provider itself, so it renders
-fully without internet access, adapts to dark color schemes and small
+own templates, stylesheet, script, and fonts from the provider itself, so it
+renders fully without internet access, adapts to dark color schemes and small
 viewports, and sends restrictive security headers (same-origin content
 security policy, no framing, no referrer) on every response.
+
+The console is a single page: a guided next step and inventory counts on
+top, one expandable section per network (its CAs, lighthouses, hosts,
+invites, and delete form), then the audit log and provider settings. A sticky
+topbar carries a section index that highlights the section currently in
+view, and every object is an expandable row reachable at a stable in-page
+anchor: `#network-<name>`, `#host-<id>`, `#lighthouse-<id>`, and
+`#invite-<id>`. Mutations are plain form POSTs that reload the page
+positioned at the affected object's anchor with the outcome message shown
+next to it.
 
 Route map:
 
 | Route | Purpose |
 | --- | --- |
-| `GET /` | Overview: guided next provisioning step and inventory counts |
-| `GET /networks`, `POST /networks` | Network list and explicit create form |
-| `GET /networks/{name}` | Network detail: prefixes, groups, revision, CAs, lighthouses, hosts, invites |
+| `GET /` | The single-page console: guided step, counts, per-network sections, audit, settings |
+| `GET /` (any other path) | Not-found page |
+| `GET /claims/{id}/status` | Same-origin claim status: progress, rejection message, or claimed lighthouse id |
+| `POST /networks` | Create a network; lands at the new network's section anchor |
 | `POST /networks/{name}/delete` | Typed-confirmation deletion (refused while hosts exist) |
 | `POST /networks/{name}/ca/rotate`, `POST /networks/{name}/ca/retire` | CA lifecycle |
-| `GET /lighthouses`, `POST /lighthouses/claim` | Lighthouse list and claim form |
-| `GET /lighthouses/claim/{job}` | Asynchronous claim progress (auto-refreshing) |
-| `GET /lighthouses/{id}`, `POST /lighthouses/{id}/revoke` | Lighthouse detail and revocation |
-| `GET /hosts`, `GET /hosts/{id}` | Host inventory with active/stale/revoked status |
-| `POST /hosts/{id}/groups`, `POST /hosts/{id}/revoke` | Group reissue and confirmed revocation |
-| `GET /invites`, `POST /invites` | Global invite listing, filter, and creation |
-| `GET /invites/{id}`, `POST /invites/{id}/revoke` | One-shot invite view and confirmed revocation |
-| `GET /settings`, `POST /settings/identity/rotate` | Fingerprint, sessions, typed identity rotation |
+| `POST /lighthouses/claim` | Start an asynchronous claim; progress polls in place |
+| `POST /lighthouses/{id}/revoke` | Confirmed lighthouse revocation |
+| `POST /hosts/{id}/groups` | Group change with certificate reissue |
+| `POST /hosts/{id}/revoke` | Confirmed host revocation |
+| `POST /invites` | Create an invite; the one-shot link panel shows on that load |
+| `POST /invites/{id}/revoke` | Confirmed invite revocation |
+| `POST /settings/identity/rotate` | Typed identity rotation |
 | `POST /settings/sessions/{id}/revoke` | Session revocation (self-revocation signs out) |
-| `GET /audit` | Retained audit window with action and actor filters |
-| `GET /login`, `POST /login`, `POST /logout`, `GET /assets/{file}` | Sign-in, sign-out, console assets |
+| `GET /login`, `POST /login`, `POST /logout`, `GET /assets/{file...}` | Sign-in, sign-out, console assets (stylesheet, script, embedded fonts) |
 
 Every console form that changes provider state carries a token bound to
 the signed-in session; requests without it — or carrying a foreign `Origin` —
@@ -138,30 +147,32 @@ no session yet and is origin-checked and rate-limited instead.
 
 ### One-shot invite links
 
-Creating an invite in the console redirects to a dedicated view that shows
-the full join link once, with a copy button and its expiry. Only a hash of
-the token is stored, so the link **cannot be shown again**: refreshing that
-view, or opening the invite later from the listing, shows identity, expiry,
-proposed name, groups, and status but never the link. Copy the link before
-leaving the view.
+Creating an invite in the console reloads the page at the new invite's
+anchor, where a panel inside the network's invites area shows the full join
+link once, with a copy button and its expiry. Only a hash of the token is
+stored, so the link **cannot be shown again**: refreshing the page or
+opening the invite's row later shows identity, expiry, proposed name,
+groups, and status but never the link. Copy the link before leaving the
+page.
 
 ### Asynchronous lighthouse claims
 
 Claiming a lighthouse from the console runs in the background because the
 claim dials out and can take minutes when the lighthouse requires approval.
-Submitting the form starts a job and redirects to a progress page that
-refreshes on its own; on success it lands on the new lighthouse's page, and
-on rejection it shows the actionable error with the submitted network and
-link preserved for retry. Only one pending claim per network is allowed.
-Claim progress is kept in memory only and is never persisted:
+Submitting the form starts a job and reloads the page at the network's
+section, where a progress panel polls in place; on success it swaps to the
+claimed lighthouse's expanded row, and on rejection it shows the actionable
+error with the submitted network and link preserved for retry. Only one
+pending claim per network is allowed. Claim progress is kept in memory only
+and is never persisted:
 
-- If the provider restarts mid-claim, the progress page is gone and the
-  listing shows only stored registrations. Check whether the claim actually
-  landed with `fnd lighthouse ls`; the claim code is single-use, so a retry
-  with the same link may be rejected — ask the lighthouse operator for a
-  fresh link if needed.
+- If the provider restarts mid-claim, the progress panel is gone and the
+  lighthouse area shows only stored registrations. Check whether the claim
+  actually landed with `fnd lighthouse ls`; the claim code is single-use, so
+  a retry with the same link may be rejected — ask the lighthouse operator
+  for a fresh link if needed.
 - A claim stuck longer than ten minutes is dropped from memory; start it
-  again from the lighthouses page.
+  again from the network's claim form.
 
 ## Networks and CAs
 

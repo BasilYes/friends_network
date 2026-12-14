@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"html"
 	"io"
@@ -53,7 +54,8 @@ func addAutoAcceptLighthouse(t *testing.T, s *stack) string {
 
 var (
 	csrfRE     = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
-	hostHrefRE = regexp.MustCompile(`href="/hosts/(host_[A-Za-z0-9]+)"`)
+	claimJobRE = regexp.MustCompile(`data-claim-job="(claim_[A-Za-z0-9]+)"`)
+	hostIDRE   = regexp.MustCompile(`id="host-(host_[A-Za-z0-9]+)"`)
 	inviteRE   = regexp.MustCompile(`value="(friendsnet://join#[^"]+)"`)
 )
 
@@ -111,11 +113,46 @@ func csrfFrom(t *testing.T, body string) string {
 	return html.UnescapeString(m[1])
 }
 
-// TestConsoleProvisioningWalk drives the admin console over real HTTP the
-// way an administrator's browser would: TOTP sign-in, CSRF-carrying forms,
-// the guided overview, an asynchronous claim against a real lighthouse, the
-// one-shot invite link, enrollment of a real agent, a group change, and
-// revocation. The overview's guided step is checked at every stage.
+// claimStatus polls the console's same-origin claim-status endpoint the way
+// the console script does and reports the terminal state, the claimed
+// lighthouse id, or the rejection message.
+func claimStatus(t *testing.T, c *http.Client, base, job string) (state, lighthouseID, errMsg string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		res, err := c.Get(base + "/claims/" + job + "/status")
+		if err != nil {
+			t.Fatalf("claim status: %v", err)
+		}
+		b, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			t.Fatalf("claim status body: %v", err)
+		}
+		var st struct {
+			State        string `json:"state"`
+			Error        string `json:"error"`
+			LighthouseID string `json:"lighthouse_id"`
+		}
+		if err := json.Unmarshal(b, &st); err != nil {
+			t.Fatalf("claim status %s: %v (%s)", res.Status, err, b)
+		}
+		if st.State != "pending" {
+			return st.State, st.LighthouseID, st.Error
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("claim never completed: %s", b)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// TestConsoleProvisioningWalk drives the single-page console over real HTTP
+// the way an administrator's browser would: TOTP sign-in, CSRF-carrying
+// forms, the guided overview, an asynchronous claim against a real
+// lighthouse polled in place, the one-shot invite link, enrollment of a
+// real agent, a group change, and revocation — every step on one page, with
+// mutations landing back at their anchors.
 func TestConsoleProvisioningWalk(t *testing.T) {
 	s := newStack(t)
 	ctx := context.Background()
@@ -127,7 +164,7 @@ func TestConsoleProvisioningWalk(t *testing.T) {
 	c := consoleBrowser(t)
 	body, res := consoleGet(t, c, base, "/")
 	if !strings.Contains(res.Request.URL.Path, "/login") {
-		t.Fatalf("unauthenticated overview landed on %s", res.Request.URL.Path)
+		t.Fatalf("unauthenticated console landed on %s", res.Request.URL.Path)
 	}
 	if !strings.Contains(body, "Sign in") {
 		t.Fatalf("login page = %q", body)
@@ -144,7 +181,7 @@ func TestConsoleProvisioningWalk(t *testing.T) {
 	}
 	body, _ = consolePost(t, c, base, "/login", url.Values{"password": {"password123"}, "totp": {code}})
 	if !strings.Contains(body, "Overview") {
-		t.Fatalf("signed-in overview = %q", body)
+		t.Fatalf("signed-in console = %q", body)
 	}
 
 	overview := func() string {
@@ -158,13 +195,12 @@ func TestConsoleProvisioningWalk(t *testing.T) {
 		t.Fatalf("fresh overview step = %q", b)
 	}
 
-	// Create the network through the explicit form. Validation errors
-	// would render inline; a success lands in the list.
-	page, _ := consoleGet(t, c, base, "/networks")
-	csrf := csrfFrom(t, page)
-	body, _ = consolePost(t, c, base, "/networks", url.Values{"name": {"family"}, "groups": {"admin, friends"}, "csrf": {csrf}})
-	if !strings.Contains(body, ">family<") {
-		t.Fatalf("network list after create = %q", body)
+	// Create the network through the explicit form. The redirect lands at
+	// the new network's section anchor.
+	csrf := csrfFrom(t, overview())
+	body, res = consolePost(t, c, base, "/networks", url.Values{"name": {"family"}, "groups": {"admin, friends"}, "csrf": {csrf}})
+	if !strings.Contains(body, ">family<") || !strings.Contains(res.Request.URL.Fragment, "network-family") {
+		t.Fatalf("console after create = %q (at %s)", body, res.Request.URL.String())
 	}
 
 	// With a network but no lighthouse, the overview blocks visibly.
@@ -172,32 +208,30 @@ func TestConsoleProvisioningWalk(t *testing.T) {
 		t.Fatalf("no-lighthouse overview = %q", b)
 	}
 
-	// Claim the lighthouse through the console's asynchronous form.
-	page, _ = consoleGet(t, c, base, "/lighthouses")
-	csrf = csrfFrom(t, page)
-	body, cres := consolePost(t, c, base, "/lighthouses/claim", url.Values{"network": {"family"}, "link": {claimLink}, "csrf": {csrf}})
-	progress := cres.Request.URL.Path
-	if !strings.Contains(body, "Claiming lighthouse") {
-		t.Fatalf("claim progress page = %q (from %s)", body, progress)
+	// Claim the lighthouse through the console's asynchronous form. The
+	// redirect lands at the network's section with the in-place progress
+	// panel; the claim is polled like the console script does.
+	csrf = csrfFrom(t, overview())
+	body, res = consolePost(t, c, base, "/lighthouses/claim", url.Values{"network": {"family"}, "link": {claimLink}, "csrf": {csrf}})
+	if !strings.Contains(res.Request.URL.Fragment, "network-family") {
+		t.Fatalf("claim redirect landed at %s", res.Request.URL.String())
 	}
-	// The progress page redirects to the lighthouse page on success; the
-	// browser follows it.
-	lhPath := ""
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		pb, pres := consoleGet(t, c, base, progress)
-		if strings.HasPrefix(pres.Request.URL.Path, "/lighthouses/lh_") {
-			lhPath = pres.Request.URL.Path
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("claim never completed; stuck at %s:\n%s", pres.Request.URL.Path, pb)
-		}
-		time.Sleep(100 * time.Millisecond)
+	jm := claimJobRE.FindStringSubmatch(body)
+	if jm == nil {
+		t.Fatalf("claim progress panel missing from the section:\n%s", body)
 	}
-	page, _ = consoleGet(t, c, base, lhPath)
-	if !strings.Contains(page, "Transfer endpoint") || !strings.Contains(page, "claimed") {
-		t.Fatalf("lighthouse page after claim = %q", page)
+	state, lhID, errMsg := claimStatus(t, c, base, jm[1])
+	if state != "done" {
+		t.Fatalf("claim state = %s, error = %q", state, errMsg)
+	}
+	// The claimed lighthouse renders as an expandable row in the section.
+	waitFor(t, "claimed lighthouse row", func() bool {
+		b, _ := consoleGet(t, c, base, "/")
+		return strings.Contains(b, `id="lighthouse-`+lhID+`"`)
+	})
+	page, _ := consoleGet(t, c, base, "/")
+	if !strings.Contains(page, "Transfer endpoint") || !strings.Contains(page, "Underlay address") {
+		t.Fatalf("console after claim = %q", page)
 	}
 
 	// With a lighthouse and no invite, the overview prompts for an invite.
@@ -205,26 +239,26 @@ func TestConsoleProvisioningWalk(t *testing.T) {
 		t.Fatalf("lighthouse-only overview = %q", b)
 	}
 
-	// Create the invite; the console presents its link exactly once.
-	page, _ = consoleGet(t, c, base, "/invites")
-	csrf = csrfFrom(t, page)
-	body, ires := consolePost(t, c, base, "/invites", url.Values{"network": {"family"}, "name": {"laptop"}, "groups": {"friends"}, "days": {"1"}, "csrf": {csrf}})
-	if !strings.Contains(body, "Share this link now") || !strings.Contains(body, "cannot be shown again") {
-		t.Fatalf("one-shot invite view = %q", body)
+	// Create the invite; the console presents its link exactly once in the
+	// creating network's invites area.
+	csrf = csrfFrom(t, overview())
+	body, res = consolePost(t, c, base, "/invites", url.Values{"network": {"family"}, "name": {"laptop"}, "groups": {"friends"}, "days": {"1"}, "csrf": {csrf}})
+	if !strings.Contains(body, "Share this invite link now") || !strings.Contains(body, "cannot be shown again") {
+		t.Fatalf("one-shot invite panel = %q (at %s)", body, res.Request.URL.String())
 	}
 	m := inviteRE.FindStringSubmatch(body)
 	if m == nil {
-		t.Fatalf("invite view lacks the link:\n%s", body)
+		t.Fatalf("invite panel lacks the link:\n%s", body)
 	}
 	joinLink := html.UnescapeString(m[1])
 
-	// A refresh never shows the link again.
-	page, _ = consoleGet(t, c, base, ires.Request.URL.Path)
+	// A reload never shows the link again.
+	page, _ = consoleGet(t, c, base, "/")
 	if strings.Contains(page, joinLink) {
-		t.Fatal("invite link leaked on refresh")
+		t.Fatal("invite link leaked on reload")
 	}
-	if !strings.Contains(page, "cannot be shown again") {
-		t.Fatalf("refreshed invite view = %q", page)
+	if !strings.Contains(page, "cannot be retrieved later") {
+		t.Fatalf("reloaded console lacks the one-shot notice: %q", page)
 	}
 
 	// The overview moved past the invite step.
@@ -243,44 +277,42 @@ func TestConsoleProvisioningWalk(t *testing.T) {
 		t.Fatalf("agent join with the console link: %v", err)
 	}
 
-	// The enrolled host appears in the inventory with active status and
-	// the guided step returns to inviting (the invite was consumed).
-	waitFor(t, "host in listing", func() bool {
-		b, _ := consoleGet(t, c, base, "/hosts")
+	// The enrolled host appears in its network section with active status
+	// and the guided step returns to inviting (the invite was consumed).
+	waitFor(t, "host in section", func() bool {
+		b, _ := consoleGet(t, c, base, "/")
 		return strings.Contains(b, ">laptop<")
 	})
 	b := overview()
 	if !strings.Contains(b, "Active hosts") || !strings.Contains(b, "Create an invite for family") {
 		t.Fatalf("overview after enrollment = %q", b)
 	}
-	page, _ = consoleGet(t, c, base, "/hosts")
-	hm := hostHrefRE.FindStringSubmatch(page)
+	hm := hostIDRE.FindStringSubmatch(b)
 	if hm == nil {
-		t.Fatalf("hosts listing does not link the host detail:\n%s", page)
+		t.Fatalf("console does not anchor the host row:\n%s", b)
 	}
 	hostID := hm[1]
 
-	// Change the groups; the console confirms the reissue.
-	page, _ = consoleGet(t, c, base, "/hosts/"+hostID)
-	csrf = csrfFrom(t, page)
-	body, _ = consolePost(t, c, base, "/hosts/"+hostID+"/groups", url.Values{"groups": {"admin, friends"}, "csrf": {csrf}})
+	// Change the groups; the console confirms the reissue at the host's
+	// anchor.
+	csrf = csrfFrom(t, overview())
+	body, res = consolePost(t, c, base, "/hosts/"+hostID+"/groups", url.Values{"groups": {"admin, friends"}, "csrf": {csrf}})
 	if !strings.Contains(body, "certificate reissued") {
-		t.Fatalf("groups change did not announce the reissue:\n%s", body)
+		t.Fatalf("groups change did not announce the reissue (at %s):\n%s", res.Request.URL.String(), body)
 	}
-	if !strings.Contains(body, "value=\"admin, friends\"") {
+	if !strings.Contains(body, `value="admin, friends"`) {
 		t.Fatalf("groups change did not stick:\n%s", body)
 	}
 
 	// Revoke the host behind the confirmation step.
-	page, _ = consoleGet(t, c, base, "/hosts/"+hostID)
-	csrf = csrfFrom(t, page)
+	csrf = csrfFrom(t, overview())
 	body, _ = consolePost(t, c, base, "/hosts/"+hostID+"/revoke", url.Values{"confirm": {"revoke"}, "csrf": {csrf}})
 	if !strings.Contains(body, "network blocklist") {
 		t.Fatalf("revocation did not state the blocklist consequence:\n%s", body)
 	}
-	page, _ = consoleGet(t, c, base, "/hosts/"+hostID)
+	page, _ = consoleGet(t, c, base, "/")
 	if !strings.Contains(page, ">revoked<") {
-		t.Fatalf("host page after revoke = %q", page)
+		t.Fatalf("host row after revoke = %q", page)
 	}
 
 	// The overview counts the revoked host.

@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"fmt"
 	"net/http"
 	"time"
 )
@@ -44,11 +43,13 @@ func (s *Server) takeInviteLink(id string) string {
 	return e.link
 }
 
-// inviteRow is one invite on a listing.
+// inviteRow is one invite on a network section.
 type inviteRow struct {
 	Invite
-	NetworkName string
 	StatusLabel string
+	// Revocable marks unused, unexpired invites whose revocation form is
+	// offered in the row's detail.
+	Revocable bool
 }
 
 // inviteStatusLabel classifies an invite for display.
@@ -65,57 +66,9 @@ func inviteStatusLabel(inv Invite, now time.Time) string {
 	}
 }
 
-// invitesData renders the invites page.
-type invitesData struct {
-	pageBase
-	Invites     []inviteRow
-	Networks    []Network
-	Filter      string
-	FormNetwork string
-	FormName    string
-	FormGroups  string
-	FormDays    string
-}
-
-func (s *Server) handleInvites(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	networks, err := s.svc.store.ListNetworks(ctx)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	names := map[string]string{}
-	for _, n := range networks {
-		names[n.ID] = n.Name
-	}
-	// The listing is global: ListAllInvites removes the old failure mode
-	// where an empty network filter turned into an error redirect.
-	all, err := s.svc.store.ListAllInvites(ctx)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	filter := r.URL.Query().Get("network")
-	filterID := ""
-	for _, n := range networks {
-		if n.Name == filter {
-			filterID = n.ID
-		}
-	}
-	now := time.Now()
-	data := invitesData{pageBase: s.basePage(r, "Invites", true), Networks: networks, Filter: filter,
-		FormNetwork: filter, FormDays: "7"}
-	for _, inv := range all {
-		if filter != "" && inv.NetworkID != filterID {
-			continue
-		}
-		data.Invites = append(data.Invites, inviteRow{Invite: inv, NetworkName: names[inv.NetworkID], StatusLabel: inviteStatusLabel(inv, now)})
-	}
-	s.renderPage(w, http.StatusOK, pageInvites, data)
-}
-
 // handleInviteCreate creates an invite scoped to one of the existing
-// networks, then redirects to the one-shot link view.
+// networks, then lands the console at the invite's row, where the held
+// link's one-shot panel is shown on that load only.
 func (s *Server) handleInviteCreate(w http.ResponseWriter, r *http.Request) {
 	network := formString(r, "network")
 	name := formString(r, "name")
@@ -123,88 +76,54 @@ func (s *Server) handleInviteCreate(w http.ResponseWriter, r *http.Request) {
 	days := parseIntDefault(r.Form.Get("days"), 7)
 	res, err := s.svc.CreateInvite(r.Context(), network, time.Duration(days)*24*time.Hour, name, groups, nil)
 	if err != nil {
-		// Re-render the listing with the error and the submitted values;
-		// invite failures are actionable, not dead ends.
-		if derr := s.renderInvitesFormError(w, r, network, name, r.Form.Get("groups"), err.Error()); derr != nil {
+		// Re-render the console with the error in the target network's
+		// invite form and the submitted values preserved; invite
+		// failures are actionable, not dead ends.
+		data, _, derr := s.consoleData(r)
+		if derr != nil {
 			http.Error(w, derr.Error(), http.StatusInternalServerError)
 			return
 		}
+		routeInviteError(data, network, name, r.Form.Get("groups"), r.Form.Get("days"), err.Error())
+		s.renderPage(w, http.StatusBadRequest, pageConsole, data)
 		return
 	}
 	s.holdInviteLink(res.Invite.ID, res.URL)
-	http.Redirect(w, r, "/invites/"+res.Invite.ID, http.StatusSeeOther)
+	redirectFlash(w, r, "invite-"+res.Invite.ID, "invite created; its link is shown once in the panel below", "")
 }
 
-// renderInvitesFormError re-renders the invites page with a form error.
-func (s *Server) renderInvitesFormError(w http.ResponseWriter, r *http.Request, network, name, groups, errMsg string) error {
-	ctx := r.Context()
-	networks, err := s.svc.store.ListNetworks(ctx)
-	if err != nil {
-		return err
-	}
-	all, err := s.svc.store.ListAllInvites(ctx)
-	if err != nil {
-		return err
-	}
-	names := map[string]string{}
-	for _, n := range networks {
-		names[n.ID] = n.Name
-	}
-	now := time.Now()
-	data := invitesData{pageBase: s.basePage(r, "Invites", true), Networks: networks,
-		FormNetwork: network, FormName: name, FormGroups: groups, FormDays: r.Form.Get("days")}
-	if data.FormDays == "" {
-		data.FormDays = "7"
-	}
-	for _, inv := range all {
-		data.Invites = append(data.Invites, inviteRow{Invite: inv, NetworkName: names[inv.NetworkID], StatusLabel: inviteStatusLabel(inv, now)})
-	}
-	data.Error = errMsg
-	s.renderPage(w, http.StatusBadRequest, pageInvites, data)
-	return nil
-}
-
-// inviteViewData renders the one-shot invite confirmation view.
-type inviteViewData struct {
-	pageBase
-	Invite      Invite
-	NetworkName string
-	Link        string
-	StatusLabel string
-	Revocable   bool
-}
-
-func (s *Server) handleInviteView(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	inv, err := s.svc.store.GetInviteByID(r.Context(), id)
-	if err != nil {
-		s.renderNotFound(w, r, fmt.Sprintf("There is no invite %q.", id))
+// routeInviteError places an invite-create error and the submitted values in
+// the target network's invite form. An unknown network has no section, so
+// its error lands in the overview flash.
+func routeInviteError(data *consoleData, network, name, groups, days, errMsg string) {
+	for i := range data.Networks {
+		sec := &data.Networks[i]
+		if sec.Name != network {
+			continue
+		}
+		sec.InviteError = errMsg
+		sec.InviteFormName = name
+		sec.InviteFormGroups = groups
+		if days != "" {
+			sec.InviteFormDays = days
+		}
 		return
 	}
-	networkName := ""
-	if n, err := s.svc.store.GetNetwork(r.Context(), inv.NetworkID); err == nil {
-		networkName = n.Name
-	}
-	now := time.Now()
-	data := inviteViewData{pageBase: s.basePage(r, "Invite "+inv.ID, true), Invite: *inv,
-		NetworkName: networkName, StatusLabel: inviteStatusLabel(*inv, now),
-		Revocable: inv.UsedAt == nil && inv.RevokedAt == nil && inv.ExpiresAt.After(now)}
-	// The link is presented once: only its token hash is stored, so the
-	// first view consumes the in-memory copy.
-	data.Link = s.takeInviteLink(id)
-	s.renderPage(w, http.StatusOK, pageInvite, data)
+	data.Error = errMsg
 }
 
-// handleInviteRevoke revokes an unused invite behind a confirmation step.
+// handleInviteRevoke revokes an unused invite behind a confirmation step,
+// landing back at the invite's row.
 func (s *Server) handleInviteRevoke(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	anchor := "invite-" + id
 	if !confirmed(r) {
-		redirectFlash(w, r, "/invites/"+id, "", "revocation requires confirmation; no change was made")
+		redirectFlash(w, r, anchor, "", "revocation requires confirmation; no change was made")
 		return
 	}
 	if err := s.svc.RevokeInvite(r.Context(), id); err != nil {
-		redirectFlash(w, r, "/invites/"+id, "", err.Error())
+		redirectFlash(w, r, anchor, "", err.Error())
 		return
 	}
-	redirectFlash(w, r, "/invites", "invite revoked", "")
+	redirectFlash(w, r, anchor, "invite revoked", "")
 }

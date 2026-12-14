@@ -106,7 +106,12 @@ func withCSRF(form url.Values, csrf string) url.Values {
 }
 
 // consoleGet issues an authenticated GET. A nil cookie requests anonymously.
+// Fragments are client-side only; httptest.NewRequest does not split them
+// from the raw target, so they are dropped before routing.
 func consoleGet(h http.Handler, cookie *http.Cookie, path string) *httptest.ResponseRecorder {
+	if i := strings.Index(path, "#"); i >= 0 {
+		path = path[:i]
+	}
 	r := httptest.NewRequest(http.MethodGet, path, nil)
 	if cookie != nil {
 		r.AddCookie(cookie)
@@ -140,9 +145,19 @@ func flashOf(t *testing.T, loc string) (message, errMsg string) {
 	return q.Get("message"), q.Get("error")
 }
 
+// anchorOf returns the in-page fragment a redirect targets.
+func anchorOf(t *testing.T, loc string) string {
+	t.Helper()
+	u, err := url.Parse(loc)
+	if err != nil {
+		t.Fatalf("bad redirect location %q: %v", loc, err)
+	}
+	return u.Fragment
+}
+
 func TestAdminRedirectsUnauthenticatedToLogin(t *testing.T) {
 	_, _, h := newAdminConsole(t)
-	for _, path := range []string{"/", "/networks", "/networks/family", "/hosts", "/hosts/host_x", "/invites", "/invites/inv_x", "/lighthouses", "/lighthouses/lh_x", "/audit", "/settings", "/unknown/path"} {
+	for _, path := range []string{"/", "/networks", "/hosts/host_x", "/invites/inv_x", "/lighthouses/lh_x", "/claims/claim_x/status", "/unknown/path"} {
 		t.Run(path, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -206,10 +221,10 @@ func TestAdminLoginGrantsSession(t *testing.T) {
 	}
 
 	// Protected routes succeed with the session cookie.
-	for _, path := range []string{"/", "/audit"} {
+	for _, path := range []string{"/", "/claims/claim_missing/status"} {
 		rec := consoleGet(h, cookie, path)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET %s with session: status %d, want 200", path, rec.Code)
+		if rec.Code != http.StatusOK && rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s with session: status %d, want 200 or 404", path, rec.Code)
 		}
 	}
 
@@ -282,16 +297,17 @@ func TestAdminLoginRateLimited(t *testing.T) {
 	}
 }
 
-// TestAdminRouteTable enumerates the console's route table: authenticated GETs
-// answer 200 or 404, mutations answer 303 or 4xx, and unknown paths answer
-// 404 rather than falling into a page.
+// TestAdminRouteTable enumerates the console's route table: the single
+// authenticated page, the claim-status endpoint, static assets, mutations
+// answering 303 or 4xx, and every removed page route served by the
+// not-found handler.
 func TestAdminRouteTable(t *testing.T) {
 	svc, srv, h := newAdminConsole(t)
 	cookie := loginCookie(t, h, svc)
 	csrf := csrfFor(srv, cookie)
 	ctx := context.Background()
 
-	// Seed one object of each kind so detail routes exist too.
+	// Seed one object of each kind so sections render with content.
 	net, err := svc.CreateNetwork(ctx, "family", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -333,23 +349,26 @@ func TestAdminRouteTable(t *testing.T) {
 		status int
 	}{
 		{"/", 200},
-		{"/networks", 200},
-		{"/networks/family", 200},
-		{"/networks/missing", 404},
-		{"/hosts", 200},
-		{"/hosts/" + host.ID, 200},
-		{"/hosts/host_missing", 404},
-		{"/lighthouses", 200},
-		{"/lighthouses/" + lh.ID, 200},
-		{"/lighthouses/lh_missing", 404},
-		{"/invites", 200},
-		{"/invites/" + inv.ID, 200},
-		{"/invites/inv_missing", 404},
-		{"/settings", 200},
-		{"/audit", 200},
 		{"/assets/admin.css", 200},
 		{"/assets/admin.js", 200},
+		{"/assets/fonts/inter-400.woff2", 200},
+		{"/assets/fonts/inter-500.woff2", 200},
+		{"/assets/fonts/inter-600.woff2", 200},
+		{"/assets/fonts/OFL.txt", 200},
 		{"/assets/nope.js", 404},
+		{"/assets/fonts/inter-700.woff2", 404},
+		// Every removed page route is the not-found page now.
+		{"/networks", 404},
+		{"/networks/family", 404},
+		{"/hosts", 404},
+		{"/hosts/" + host.ID, 404},
+		{"/lighthouses", 404},
+		{"/lighthouses/" + lh.ID, 404},
+		{"/lighthouses/claim/claim_x", 404},
+		{"/invites", 404},
+		{"/invites/" + inv.ID, 404},
+		{"/settings", 404},
+		{"/audit", 404},
 		{"/nowhere/at/all", 404},
 	}
 	for _, tt := range gets {
@@ -360,9 +379,25 @@ func TestAdminRouteTable(t *testing.T) {
 			}
 		})
 	}
+	// The removed routes answer with the not-found page, not a bare 404.
+	rec := consoleGet(h, cookie, "/networks/family")
+	if !strings.Contains(bodyOf(rec), "no console page at this address") {
+		t.Fatalf("removed route did not render the not-found page: %q", bodyOf(rec))
+	}
 
-	// Unknown claim jobs and unknown objects answer 404.
-	if rec := consoleGet(h, cookie, "/lighthouses/claim/claim_missing"); rec.Code != http.StatusNotFound {
+	// Path traversal never serves a file: the mux cleans dirty paths with
+	// a redirect and the cleaned path is not an asset.
+	for _, dirty := range []string{"/assets/../../master.key", "/assets/fonts/../../../master.key"} {
+		t.Run("GET "+dirty, func(t *testing.T) {
+			rec := consoleGet(h, cookie, dirty)
+			if rec.Code == http.StatusOK || strings.Contains(bodyOf(rec), "PRIVATE KEY") {
+				t.Fatalf("dirty asset path %s served content: status %d", dirty, rec.Code)
+			}
+		})
+	}
+
+	// Unknown claim jobs answer 404 from the status endpoint.
+	if rec := consoleGet(h, cookie, "/claims/claim_missing/status"); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown claim job status = %d, want 404", rec.Code)
 	}
 
@@ -397,8 +432,8 @@ func TestAdminRouteTable(t *testing.T) {
 }
 
 // TestAdminFlashSurvivesRedirect checks the message=/error= flash contract:
-// a redirect carries the flash and the target page renders it inside the
-// layout.
+// a redirect carries the flash with an anchor positioning the page, and the
+// console renders the message next to that anchor.
 func TestAdminFlashSurvivesRedirect(t *testing.T) {
 	svc, srv, h := newAdminConsole(t)
 	cookie := loginCookie(t, h, svc)
@@ -412,6 +447,9 @@ func TestAdminFlashSurvivesRedirect(t *testing.T) {
 	if !strings.Contains(loc, "message=") {
 		t.Fatalf("location = %q, want a message flash", loc)
 	}
+	if anchorOf(t, loc) != "network-family" {
+		t.Fatalf("location = %q, want the network-family anchor", loc)
+	}
 
 	rec = consoleGet(h, cookie, loc)
 	if rec.Code != http.StatusOK {
@@ -422,6 +460,6 @@ func TestAdminFlashSurvivesRedirect(t *testing.T) {
 		t.Fatalf("flash message not rendered in page: %q", body)
 	}
 	if !strings.Contains(body, "flash-ok") {
-		t.Fatal("flash message not rendered inside the layout flash region")
+		t.Fatal("flash message not rendered inside the anchored section")
 	}
 }

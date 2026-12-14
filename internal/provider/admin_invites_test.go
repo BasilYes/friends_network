@@ -8,15 +8,14 @@ import (
 	"time"
 )
 
-// TestAdminInvitesListing covers the global invite listing, the network
-// filter, and the previously broken empty-network case: it must return a
-// page, not an error redirect.
-func TestAdminInvitesListing(t *testing.T) {
+// TestAdminInvitesInNetworkSections covers the per-network invite listings
+// with their status badges, and the create form's network select.
+func TestAdminInvitesInNetworkSections(t *testing.T) {
 	f := seedConsole(t)
 	ctx := context.Background()
 	now := time.Now()
 
-	// A second network with its own invite exercises the global listing.
+	// A second network with its own invite exercises the section split.
 	other, err := f.svc.CreateNetwork(ctx, "friends", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -40,59 +39,53 @@ func TestAdminInvitesListing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("empty network listing returns a page", func(t *testing.T) {
-		rec := consoleGet(f.h, f.cookie, "/invites")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200", rec.Code)
-		}
-		if loc := rec.Header().Get("Location"); loc != "" {
-			t.Fatalf("listing redirected to %q", loc)
-		}
-		body := bodyOf(rec)
-		// Invites from both networks are listed.
-		if !strings.Contains(body, used.ID) || !strings.Contains(body, otherInv.ID) {
-			t.Fatalf("global listing misses invites: %q", body)
-		}
-		for _, status := range []string{"used", "revoked", "usable"} {
-			if !strings.Contains(body, ">"+status+"<") {
-				t.Errorf("status %q not shown in listing", status)
-			}
-		}
-	})
+	rec := consoleGet(f.h, f.cookie, "/")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	body := bodyOf(rec)
+	family := sectionOf(t, body, "network-family")
+	friends := sectionOf(t, body, "network-friends")
 
-	t.Run("network filter narrows", func(t *testing.T) {
-		rec := consoleGet(f.h, f.cookie, "/invites?network=friends")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d", rec.Code)
+	// Only the network's own invites are listed in its section.
+	if !strings.Contains(family, used.ID) {
+		t.Fatalf("family section misses its invite: %q", family)
+	}
+	if strings.Contains(family, otherInv.ID) || strings.Contains(family, revoked.ID) {
+		t.Fatal("family section shows another network's invite")
+	}
+	if !strings.Contains(friends, otherInv.ID) || !strings.Contains(friends, revoked.ID) {
+		t.Fatalf("friends section misses its invites: %q", friends)
+	}
+	if strings.Contains(friends, used.ID) {
+		t.Fatal("friends section shows the family invite")
+	}
+	// Status badges across both sections.
+	for _, status := range []string{"used", "revoked", "usable"} {
+		if !strings.Contains(body, ">"+status+"<") {
+			t.Errorf("status %q not shown in a section", status)
 		}
-		body := bodyOf(rec)
-		if !strings.Contains(body, otherInv.ID) {
-			t.Fatal("filtered listing misses the friends invite")
-		}
-		if strings.Contains(body, used.ID) {
-			t.Fatal("filtered listing still shows the family invite")
-		}
-	})
+	}
 
-	t.Run("creation is scoped to a network select", func(t *testing.T) {
-		rec := consoleGet(f.h, f.cookie, "/invites")
-		body := bodyOf(rec)
-		// The create form offers the existing networks, never free text.
-		if !strings.Contains(body, `<select id="network" name="network" required>`) {
+	// Creation is scoped to a network select listing every network, never
+	// free text.
+	for _, sec := range []string{family, friends} {
+		if !strings.Contains(sec, `<select id="invite-network-`) || !strings.Contains(sec, `name="network" required>`) {
 			t.Fatal("invite creation lacks the network select")
 		}
-		if !strings.Contains(body, `value="family"`) || !strings.Contains(body, `value="friends"`) {
+		if !strings.Contains(sec, `value="family"`) || !strings.Contains(sec, `value="friends"`) {
 			t.Fatal("network select does not list the existing networks")
 		}
-		// Listings do not imply that a link can be retrieved later.
-		if !strings.Contains(body, "cannot be retrieved later") {
-			t.Fatal("listing lacks the one-shot link notice")
-		}
-	})
+	}
+	// Listings do not imply that a link can be retrieved later.
+	if !strings.Contains(body, "cannot be retrieved later") {
+		t.Fatal("listing lacks the one-shot link notice")
+	}
 }
 
 // TestAdminInviteCreateValidation covers the inline error rendering for the
-// invite form.
+// invite form: the error renders in the target network's invites area with
+// the submitted values preserved.
 func TestAdminInviteCreateValidation(t *testing.T) {
 	f := seedConsole(t)
 
@@ -106,12 +99,13 @@ func TestAdminInviteCreateValidation(t *testing.T) {
 		t.Fatalf("create error redirected to %q; must render inline", loc)
 	}
 	body := bodyOf(rec)
-	if !strings.Contains(body, "flash-err") {
-		t.Fatalf("create error not rendered: %q", body)
+	family := sectionOf(t, body, "network-family")
+	if !strings.Contains(family, "flash-err") {
+		t.Fatalf("create error not rendered in the section: %q", family)
 	}
 	// The submitted values survive for correction.
-	if !strings.Contains(body, `value="laptop"`) || !strings.Contains(body, `value="friends"`) {
-		t.Fatalf("submitted values not preserved: %q", body)
+	if !strings.Contains(family, `value="laptop"`) || !strings.Contains(family, `value="friends"`) {
+		t.Fatalf("submitted values not preserved: %q", family)
 	}
 
 	// An invite requires a lighthouse at all: a network without one is
@@ -128,54 +122,65 @@ func TestAdminInviteCreateValidation(t *testing.T) {
 	}
 }
 
-// TestAdminInviteOneShotView covers the one-shot presentation: the link
-// shows once with the warning and copy affordance, and any later view shows
-// only the unavailable notice.
-func TestAdminInviteOneShotView(t *testing.T) {
+// TestAdminInviteOneShotPanel covers the one-shot presentation: the link
+// shows once in the creating network's invites area with the warning and
+// copy affordance, and any later load shows no link and no retrieval
+// affordance.
+func TestAdminInviteOneShotPanel(t *testing.T) {
 	f := seedConsole(t)
 	link := "friendsnet://join#example-payload"
 	f.srv.holdInviteLink(f.invite.ID, link)
 
-	rec := consoleGet(f.h, f.cookie, "/invites/"+f.invite.ID)
+	// The creating load lands at the invite's anchor and shows the link in
+	// the one-shot panel inside the network's invites area.
+	rec := consoleGet(f.h, f.cookie, "/#invite-"+f.invite.ID)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
 	body := bodyOf(rec)
-	if !strings.Contains(body, link) {
-		t.Fatalf("first view does not show the link: %q", body)
+	family := sectionOf(t, body, "network-family")
+	if !strings.Contains(family, "Share this invite link now") {
+		t.Fatalf("one-shot panel missing from the invites area: %q", family)
 	}
-	if !strings.Contains(body, "cannot be shown again") {
-		t.Fatalf("first view lacks the one-shot warning: %q", body)
+	if !strings.Contains(family, link) {
+		t.Fatalf("creating load does not show the link: %q", family)
 	}
-	if !strings.Contains(body, `data-copy="#invite-link"`) {
-		t.Fatalf("first view lacks the copy affordance: %q", body)
+	if !strings.Contains(family, "cannot be shown again") {
+		t.Fatalf("panel lacks the one-shot warning: %q", family)
 	}
-	if !strings.Contains(body, `>usable<`) {
-		t.Fatalf("first view lacks the invite status: %q", body)
+	if !strings.Contains(family, `data-copy="#invite-link-`) {
+		t.Fatalf("panel lacks the copy affordance: %q", family)
+	}
+	if !strings.Contains(family, `>usable<`) {
+		t.Fatalf("section lacks the invite status: %q", family)
 	}
 
-	// A refresh or direct revisit never shows the link again.
-	rec = consoleGet(f.h, f.cookie, "/invites/"+f.invite.ID)
+	// A reload shows no link and no retrieval affordance.
+	rec = consoleGet(f.h, f.cookie, "/")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("revisit status = %d", rec.Code)
+		t.Fatalf("reload status = %d", rec.Code)
 	}
 	body = bodyOf(rec)
+	family = sectionOf(t, body, "network-family")
 	if strings.Contains(body, link) {
-		t.Fatal("revisit leaked the invite link")
+		t.Fatal("reload leaked the invite link")
 	}
-	if !strings.Contains(body, "cannot be shown again") {
-		t.Fatalf("revisit lacks the unavailable notice: %q", body)
+	if strings.Contains(family, `data-copy="#invite-link-`) {
+		t.Fatal("reload still offers a copy affordance for the link")
+	}
+	if strings.Contains(family, "Share this invite link now") {
+		t.Fatal("reload still shows the one-shot panel")
 	}
 	// Identity, expiry, proposed name, groups, and status remain.
 	for _, want := range []string{f.invite.ID, "Expires", "Status"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("revisit missing %q", want)
+		if !strings.Contains(family, want) {
+			t.Errorf("reload missing %q", want)
 		}
 	}
 }
 
 // TestAdminInviteRevokeConfirmation covers invite revocation behind
-// confirmation.
+// confirmation, landing back at the invite's row.
 func TestAdminInviteRevokeConfirmation(t *testing.T) {
 	f := seedConsole(t)
 	ctx := context.Background()
@@ -185,8 +190,12 @@ func TestAdminInviteRevokeConfirmation(t *testing.T) {
 		if rec.Code != http.StatusSeeOther {
 			t.Fatalf("status = %d", rec.Code)
 		}
-		if !strings.Contains(rec.Header().Get("Location"), "error=") {
-			t.Fatalf("location = %q", rec.Header().Get("Location"))
+		loc := rec.Header().Get("Location")
+		if anchorOf(t, loc) != "invite-"+f.invite.ID {
+			t.Fatalf("location = %q, want the invite anchor", loc)
+		}
+		if _, errMsg := flashOf(t, loc); errMsg == "" {
+			t.Fatalf("unconfirmed revocation not flashed: %q", loc)
 		}
 		inv, err := f.svc.store.GetInviteByID(ctx, f.invite.ID)
 		if err != nil {
@@ -202,8 +211,12 @@ func TestAdminInviteRevokeConfirmation(t *testing.T) {
 		if rec.Code != http.StatusSeeOther {
 			t.Fatalf("status = %d", rec.Code)
 		}
-		if !strings.Contains(rec.Header().Get("Location"), "message=invite+revoked") {
-			t.Fatalf("location = %q", rec.Header().Get("Location"))
+		loc := rec.Header().Get("Location")
+		if anchorOf(t, loc) != "invite-"+f.invite.ID {
+			t.Fatalf("location = %q, want the invite anchor", loc)
+		}
+		if msg, _ := flashOf(t, loc); msg != "invite revoked" {
+			t.Fatalf("location = %q, want the invite revoked message", loc)
 		}
 		inv, err := f.svc.store.GetInviteByID(ctx, f.invite.ID)
 		if err != nil {

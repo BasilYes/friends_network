@@ -1,6 +1,7 @@
 {{define "content"}}
 <section class="card card-narrow">
   <h1>Sign in to {{.ProviderName}}</h1>
+  {{if .Error}}<div class="flash flash-err" role="alert">{{.Error}}</div>{{end}}
   <p class="muted">The provider console listens on loopback only. Sign in with the admin password and a current TOTP code.</p>
   <form method="post" action="/login" class="stack">
     <label for="password">Password</label>

@@ -12,14 +12,17 @@ import (
 	"strings"
 )
 
-//go:embed *.html admin.css admin.js
+//go:embed *.html admin.css admin.js fonts
 var files embed.FS
 
 // FS returns the embedded console files.
 func FS() fs.FS { return files }
 
 // AssetNames are the static files served under /assets/.
-var AssetNames = []string{"admin.css", "admin.js"}
+var AssetNames = []string{
+	"admin.css", "admin.js",
+	"fonts/inter-400.woff2", "fonts/inter-500.woff2", "fonts/inter-600.woff2", "fonts/OFL.txt",
+}
 
 // layoutName is the shared page skeleton every console view renders through.
 const layoutName = "layout.html"

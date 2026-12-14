@@ -14,7 +14,7 @@ import (
 )
 
 // consoleFixture is a provider with one of every object so every console
-// page has content to render.
+// area has content to render.
 type consoleFixture struct {
 	svc    *Service
 	srv    *Server
@@ -79,11 +79,7 @@ func TestAdminPagesResolve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse embedded pages: %v", err)
 	}
-	want := []string{
-		"login", "overview", "networks", "network", "hosts", "host",
-		"lighthouses", "lighthouse", "claim", "invites", "invite",
-		"settings", "audit", "notfound",
-	}
+	want := []string{"login", "console", "notfound"}
 	for _, name := range want {
 		if pages[name] == nil {
 			t.Errorf("page %q did not resolve", name)
@@ -110,13 +106,13 @@ func TestAdminPagesResolve(t *testing.T) {
 func TestAdminBrokenTemplateReturns500WithoutPartialBody(t *testing.T) {
 	f := seedConsole(t)
 
-	broken := template.Must(f.srv.pages[pageOverview].Clone())
+	broken := template.Must(f.srv.pages[pageConsole].Clone())
 	if _, err := broken.Parse(`{{define "content"}}PARTIAL-THEN-FAIL {{.MissingField}}{{end}}`); err != nil {
 		t.Fatal(err)
 	}
-	orig := f.srv.pages[pageOverview]
-	f.srv.pages[pageOverview] = broken
-	defer func() { f.srv.pages[pageOverview] = orig }()
+	orig := f.srv.pages[pageConsole]
+	f.srv.pages[pageConsole] = broken
+	defer func() { f.srv.pages[pageConsole] = orig }()
 
 	rec := consoleGet(f.h, f.cookie, "/")
 	if rec.Code != http.StatusInternalServerError {
@@ -130,10 +126,10 @@ func TestAdminBrokenTemplateReturns500WithoutPartialBody(t *testing.T) {
 	}
 }
 
-// TestAdminLayoutRendersNavigation asserts the shared layout shows the
-// provider identity, the fingerprint chip, every navigation target, the flash
-// region, and the sign-out form.
-func TestAdminLayoutRendersNavigation(t *testing.T) {
+// TestAdminLayoutRendersSectionIndex asserts the shared layout shows the
+// provider identity, the fingerprint chip, the scroll-spy section index
+// (Overview, one link per network, Audit, Settings), and the sign-out form.
+func TestAdminLayoutRendersSectionIndex(t *testing.T) {
 	f := seedConsole(t)
 	rec := consoleGet(f.h, f.cookie, "/")
 	if rec.Code != http.StatusOK {
@@ -141,16 +137,15 @@ func TestAdminLayoutRendersNavigation(t *testing.T) {
 	}
 	body := bodyOf(rec)
 	for _, target := range []string{
-		`href="/"`, `href="/networks"`, `href="/hosts"`, `href="/lighthouses"`,
-		`href="/invites"`, `href="/audit"`, `href="/settings"`,
+		`href="#overview"`, `href="#network-family"`, `href="#audit"`, `href="#settings"`,
 	} {
 		if !strings.Contains(body, target) {
-			t.Errorf("navigation target %s missing from layout", target)
+			t.Errorf("section index target %s missing from layout", target)
 		}
 	}
-	for _, label := range []string{"Overview", "Networks", "Hosts", "Lighthouses", "Invites", "Audit", "Settings", "Sign out"} {
+	for _, label := range []string{"Overview", "family", "Audit", "Settings", "Sign out"} {
 		if !strings.Contains(body, label) {
-			t.Errorf("navigation label %q missing from layout", label)
+			t.Errorf("section index label %q missing from layout", label)
 		}
 	}
 	if !strings.Contains(body, f.svc.Provider().Name) {
@@ -162,21 +157,48 @@ func TestAdminLayoutRendersNavigation(t *testing.T) {
 	if !strings.Contains(body, `action="/logout"`) {
 		t.Error("sign-out form missing from layout")
 	}
-	// The flash region is part of the layout even when empty.
 	if !strings.Contains(body, "container") {
 		t.Error("layout content container missing")
 	}
 }
 
-// allConsolePages walks every console page with seeded content and returns
-// the rendered bodies.
-func allConsolePages(t *testing.T, f *consoleFixture) map[string]string {
+// TestAdminConsoleAnchors asserts the stable in-page anchors the spec
+// promises: one per network, host, lighthouse, and invite, plus the audit
+// and settings areas.
+func TestAdminConsoleAnchors(t *testing.T) {
+	f := seedConsole(t)
+	rec := consoleGet(f.h, f.cookie, "/")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	body := bodyOf(rec)
+	for _, anchor := range []string{
+		`id="overview"`, `id="create-network"`,
+		`id="network-family"`, `id="host-` + f.host.ID + `"`,
+		`id="lighthouse-` + f.lh.ID + `"`, `id="invite-` + f.invite.ID + `"`,
+		`id="audit"`, `id="settings"`,
+	} {
+		if !strings.Contains(body, anchor) {
+			t.Errorf("anchor %s missing from console", anchor)
+		}
+	}
+}
+
+// consoleBodies walks the console with seeded content and returns the
+// rendered bodies of the authenticated page, the sign-in page, and the
+// not-found page.
+func consoleBodies(t *testing.T, f *consoleFixture) map[string]string {
 	t.Helper()
 	ctx := context.Background()
 
-	// A pending and a failed claim job exercise both claim-page states.
-	pending, _ := f.srv.startClaim("family", "friendsnet-lighthouse://claim?host=lh.example&port=9443&pin=sha256%3Aaa&code=one")
-	failed, _ := f.srv.startClaim("family-two", "friendsnet-lighthouse://claim?host=lh.example&port=9443&pin=sha256%3Abb&code=two")
+	// A pending claim for the fixture network and a failed claim for a
+	// second network exercise both panel states; only one pending claim
+	// per network is allowed, so the panels need separate networks.
+	f.srv.startClaim("family", "friendsnet-lighthouse://claim?host=lh.example&port=9443&pin=sha256%3Aaa&code=one")
+	if _, err := f.svc.CreateNetwork(ctx, "claimfail", nil); err != nil {
+		t.Fatal(err)
+	}
+	failed, _ := f.srv.startClaim("claimfail", "friendsnet-lighthouse://claim?host=lh.example&port=9443&pin=sha256%3Abb&code=two")
 	f.srv.finishClaim(failed.ID, nil, context.DeadlineExceeded)
 
 	// A second live session makes the settings listing non-empty.
@@ -185,7 +207,7 @@ func allConsolePages(t *testing.T, f *consoleFixture) map[string]string {
 		t.Fatal(err)
 	}
 
-	// Park a fresh invite link so the one-shot view shows it once.
+	// Park a fresh invite link so the one-shot panel shows it once.
 	f.srv.holdInviteLink(f.invite.ID, "friendsnet://join#example-payload")
 
 	pages := map[string]string{}
@@ -198,19 +220,8 @@ func allConsolePages(t *testing.T, f *consoleFixture) map[string]string {
 		pages[name] = bodyOf(rec)
 	}
 	get("login", "/login", http.StatusOK) // unauthenticated sign-in page
-	get("overview", "/", http.StatusOK)
-	get("networks", "/networks", http.StatusOK)
-	get("network", "/networks/family", http.StatusOK)
-	get("hosts", "/hosts", http.StatusOK)
-	get("host", "/hosts/"+f.host.ID, http.StatusOK)
-	get("lighthouses", "/lighthouses", http.StatusOK)
-	get("lighthouse", "/lighthouses/"+f.lh.ID, http.StatusOK)
-	get("claim-pending", "/lighthouses/claim/"+pending.ID, http.StatusOK)
-	get("claim-failed", "/lighthouses/claim/"+failed.ID, http.StatusOK)
-	get("invites", "/invites", http.StatusOK)
-	get("invite", "/invites/"+f.invite.ID, http.StatusOK)
-	get("settings", "/settings", http.StatusOK)
-	get("audit", "/audit?action=login&actor=admin", http.StatusOK)
+	get("console", "/", http.StatusOK)
+	get("console-filtered", "/?action=login&actor=admin", http.StatusOK)
 	get("notfound", "/nowhere", http.StatusNotFound)
 	for name, body := range pages {
 		if strings.TrimSpace(body) == "" {
@@ -225,7 +236,7 @@ func allConsolePages(t *testing.T, f *consoleFixture) map[string]string {
 // The served CSP forbids all three, so the console must not use them.
 func TestAdminPagesHaveNoInlineStylesOrExternalOrigins(t *testing.T) {
 	f := seedConsole(t)
-	for name, body := range allConsolePages(t, f) {
+	for name, body := range consoleBodies(t, f) {
 		if strings.Contains(body, `style=`) {
 			t.Errorf("page %s contains an inline style attribute", name)
 		}
@@ -238,6 +249,28 @@ func TestAdminPagesHaveNoInlineStylesOrExternalOrigins(t *testing.T) {
 		if !strings.Contains(body, `href="/assets/admin.css"`) {
 			t.Errorf("page %s does not load the embedded stylesheet", name)
 		}
+	}
+}
+
+// TestAdminClaimPanelAndOneShotRender asserts the composed page carries the
+// claim progress panel, the failed-claim panel, and the one-shot invite
+// panel in the right network sections.
+func TestAdminClaimPanelAndOneShotRender(t *testing.T) {
+	f := seedConsole(t)
+	pages := consoleBodies(t, f)
+	body := pages["console"]
+	if !strings.Contains(body, `data-claim-job="claim_`) {
+		t.Error("pending claim panel missing from the network section")
+	}
+	if !strings.Contains(body, "claim rejected") && !strings.Contains(body, "single-use") {
+		// The failed job's panel names the retry semantics.
+		t.Errorf("failed claim panel missing: %q", body)
+	}
+	if !strings.Contains(body, "friendsnet://join#example-payload") {
+		t.Error("one-shot invite panel missing the held link")
+	}
+	if !strings.Contains(body, "cannot be shown again") {
+		t.Error("one-shot panel lacks the shown-once warning")
 	}
 }
 
@@ -267,6 +300,7 @@ func TestAdminSecurityHeadersEverywhere(t *testing.T) {
 	check("redirect", consolePost(f.h, f.cookie, f.csrf, "/networks", mapForm("name", "redirect-net")))
 	check("asset", consoleGet(f.h, nil, "/assets/admin.css"))
 	check("script asset", consoleGet(f.h, nil, "/assets/admin.js"))
+	check("font asset", consoleGet(f.h, nil, "/assets/fonts/inter-400.woff2"))
 
 	css := consoleGet(f.h, nil, "/assets/admin.css")
 	if ct := css.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/css") {
@@ -276,6 +310,10 @@ func TestAdminSecurityHeadersEverywhere(t *testing.T) {
 	if ct := js.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") {
 		t.Errorf("js content type = %q", ct)
 	}
+	font := consoleGet(f.h, nil, "/assets/fonts/inter-400.woff2")
+	if ct := font.Header().Get("Content-Type"); ct != "font/woff2" {
+		t.Errorf("font content type = %q", ct)
+	}
 }
 
 // TestAdminPolicyAdmitsConsole loads every page and asset through the
@@ -283,7 +321,7 @@ func TestAdminSecurityHeadersEverywhere(t *testing.T) {
 // uses: same-origin scripts, styles, forms, and no external references.
 func TestAdminPolicyAdmitsConsole(t *testing.T) {
 	f := seedConsole(t)
-	pages := allConsolePages(t, f)
+	pages := consoleBodies(t, f)
 
 	// Every page pulls the same two same-origin subresources.
 	for name, body := range pages {
@@ -305,7 +343,7 @@ func TestAdminPolicyAdmitsConsole(t *testing.T) {
 	}
 
 	// The assets themselves load under the policy.
-	for _, asset := range []string{"admin.css", "admin.js"} {
+	for _, asset := range []string{"admin.css", "admin.js", "fonts/inter-400.woff2", "fonts/OFL.txt"} {
 		rec := consoleGet(f.h, nil, "/assets/"+asset)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("asset %s: status %d", asset, rec.Code)
@@ -314,6 +352,56 @@ func TestAdminPolicyAdmitsConsole(t *testing.T) {
 		for _, directive := range []string{"script-src 'self'", "style-src 'self'", "form-action 'self'", "object-src 'none'", "base-uri 'none'"} {
 			if !strings.Contains(csp, directive) {
 				t.Errorf("asset %s: CSP missing %q: %s", asset, directive, csp)
+			}
+		}
+	}
+}
+
+// TestAdminScriptHasNoExternalReferences asserts the console script
+// references nothing but same-origin paths.
+func TestAdminScriptHasNoExternalReferences(t *testing.T) {
+	f := seedConsole(t)
+	rec := consoleGet(f.h, nil, "/assets/admin.js")
+	body := bodyOf(rec)
+	if strings.Contains(body, "http://") || strings.Contains(body, "https://") {
+		t.Fatalf("admin.js references an external origin: %q", body)
+	}
+	for _, part := range strings.Split(body, `"`)[1:] {
+		ref := part
+		if i := strings.Index(ref, `"`); i >= 0 {
+			ref = ref[:i]
+		}
+		if strings.HasPrefix(ref, "//") || strings.Contains(ref, "://") {
+			t.Fatalf("admin.js references non-same-origin %q", ref)
+		}
+	}
+}
+
+// TestAdminScriptWiresConsoleBehaviors asserts the console script still
+// carries the wiring for the client-side behaviors its manual loopback
+// verification covers: expanding the <details> row a deep link points at,
+// the scroll-spy section index, and the same-origin claim poll. These are
+// static markers, not a JS engine; they catch removal or accidental
+// breakage of wiring the Go handler tests cannot execute.
+func TestAdminScriptWiresConsoleBehaviors(t *testing.T) {
+	_, _, h := newAdminConsole(t)
+	rec := consoleGet(h, nil, "/assets/admin.js")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	body := bodyOf(rec)
+	for _, tt := range []struct {
+		behavior string
+		markers  []string
+	}{
+		{"deep-link row expansion", []string{"location.hash", "DETAILS", "open = true", "scrollIntoView"}},
+		{"scroll-spy section index", []string{"data-target", "aria-current", `addEventListener("scroll"`}},
+		{"claim progress poll", []string{"data-claim-job", `fetch("/claims/"`, "lighthouse_id", "location.assign"}},
+		{"script boot", []string{"DOMContentLoaded"}},
+	} {
+		for _, marker := range tt.markers {
+			if !strings.Contains(body, marker) {
+				t.Errorf("%s: admin.js lost the %q wiring", tt.behavior, marker)
 			}
 		}
 	}

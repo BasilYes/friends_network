@@ -5,21 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} · {{.ProviderName}}</title>
 <link rel="stylesheet" href="/assets/admin.css">
-{{if .Refresh}}<meta http-equiv="refresh" content="{{.Refresh}}">{{end}}
 </head>
 <body>
 {{if .Nav}}<header class="topbar">
   <div class="topbar-inner">
-    <a class="brand" href="/"><span class="brand-mark">friendsnet</span><span class="brand-name">{{.ProviderName}}</span></a>
+    <a class="brand" href="/#overview"><span class="brand-mark">friendsnet</span><span class="brand-name">{{.ProviderName}}</span></a>
     <span class="chip" title="Control-plane fingerprint: {{.Fingerprint}}">cp:{{shortfp .Fingerprint}}</span>
     <nav class="nav" aria-label="Console sections">
-      <a href="/">Overview</a>
-      <a href="/networks">Networks</a>
-      <a href="/hosts">Hosts</a>
-      <a href="/lighthouses">Lighthouses</a>
-      <a href="/invites">Invites</a>
-      <a href="/audit">Audit</a>
-      <a href="/settings">Settings</a>
+      {{range .Sections}}<a href="#{{.Anchor}}" data-target="{{.Anchor}}">{{.Label}}</a>{{end}}
     </nav>
     <form method="post" action="/logout" class="signout">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -28,8 +21,6 @@
   </div>
 </header>{{end}}
 <main class="container">
-{{if .Message}}<div class="flash flash-ok" role="status">{{.Message}}</div>{{end}}
-{{if .Error}}<div class="flash flash-err" role="alert">{{.Error}}</div>{{end}}
 {{template "content" .}}
 </main>
 <script src="/assets/admin.js"></script>

@@ -19,58 +19,39 @@ const sessionCookie = "friendsnet_session"
 
 // Console page names. Each maps to one embedded template file.
 const (
-	pageLogin       = "login"
-	pageOverview    = "overview"
-	pageNetworks    = "networks"
-	pageNetwork     = "network"
-	pageHosts       = "hosts"
-	pageHost        = "host"
-	pageLighthouses = "lighthouses"
-	pageLighthouse  = "lighthouse"
-	pageClaim       = "claim"
-	pageInvites     = "invites"
-	pageInvite      = "invite"
-	pageSettings    = "settings"
-	pageAudit       = "audit"
-	pageNotFound    = "notfound"
+	pageLogin    = "login"
+	pageConsole  = "console"
+	pageNotFound = "notfound"
 )
 
 // adminRoutes registers the console's route table on mux. The console is the
-// only listener the provider owns, and it binds loopback only.
+// only listener the provider owns, and it binds loopback only. All
+// authenticated rendering happens on the single console page; the other
+// authenticated routes are the form POST endpoints.
 func (s *Server) adminRoutes(mux *http.ServeMux) {
 	// Public: sign-in and the self-contained console assets.
 	mux.HandleFunc("GET /login", s.handleLogin)
 	mux.HandleFunc("POST /login", s.handleLogin)
-	mux.HandleFunc("GET /assets/{file}", s.handleAsset)
+	mux.HandleFunc("GET /assets/{file...}", s.handleAsset)
 
 	// Authenticated console. guard enforces the session plus the origin and
 	// request-token checks on every state-changing route.
 	mux.HandleFunc("POST /logout", s.guard(s.handleLogout))
-	mux.HandleFunc("GET /{$}", s.guard(s.handleOverview))
+	mux.HandleFunc("GET /{$}", s.guard(s.handleConsole))
 	mux.HandleFunc("GET /", s.guard(s.handleNotFound))
-	mux.HandleFunc("GET /networks", s.guard(s.handleNetworks))
+	mux.HandleFunc("GET /claims/{id}/status", s.guard(s.handleClaimStatus))
 	mux.HandleFunc("POST /networks", s.guard(s.handleNetworkCreate))
-	mux.HandleFunc("GET /networks/{name}", s.guard(s.handleNetworkDetail))
 	mux.HandleFunc("POST /networks/{name}/delete", s.guard(s.handleNetworkDelete))
 	mux.HandleFunc("POST /networks/{name}/ca/rotate", s.guard(s.handleCARotate))
 	mux.HandleFunc("POST /networks/{name}/ca/retire", s.guard(s.handleCARetire))
-	mux.HandleFunc("GET /lighthouses", s.guard(s.handleLighthouses))
 	mux.HandleFunc("POST /lighthouses/claim", s.guard(s.handleLighthouseClaimStart))
-	mux.HandleFunc("GET /lighthouses/claim/{job}", s.guard(s.handleClaimProgress))
-	mux.HandleFunc("GET /lighthouses/{id}", s.guard(s.handleLighthouseDetail))
 	mux.HandleFunc("POST /lighthouses/{id}/revoke", s.guard(s.handleLighthouseRevoke))
-	mux.HandleFunc("GET /hosts", s.guard(s.handleHosts))
-	mux.HandleFunc("GET /hosts/{id}", s.guard(s.handleHostDetail))
 	mux.HandleFunc("POST /hosts/{id}/groups", s.guard(s.handleHostGroups))
 	mux.HandleFunc("POST /hosts/{id}/revoke", s.guard(s.handleHostRevoke))
-	mux.HandleFunc("GET /invites", s.guard(s.handleInvites))
 	mux.HandleFunc("POST /invites", s.guard(s.handleInviteCreate))
-	mux.HandleFunc("GET /invites/{id}", s.guard(s.handleInviteView))
 	mux.HandleFunc("POST /invites/{id}/revoke", s.guard(s.handleInviteRevoke))
-	mux.HandleFunc("GET /settings", s.guard(s.handleSettings))
 	mux.HandleFunc("POST /settings/identity/rotate", s.guard(s.handleIdentityRotate))
 	mux.HandleFunc("POST /settings/sessions/{id}/revoke", s.guard(s.handleSessionRevoke))
-	mux.HandleFunc("GET /audit", s.guard(s.handleAudit))
 }
 
 // guard wraps a console handler with the session requirement and, for
@@ -114,8 +95,9 @@ type pageBase struct {
 	Message      string
 	Error        string
 	Nav          bool
-	// Refresh, when non-zero, adds a meta refresh of that many seconds.
-	Refresh int
+	// Sections is the topbar's section index; each entry links to an
+	// in-page anchor on the console page.
+	Sections []navSection
 }
 
 // basePage assembles the shared layout fields: the session-bound request
@@ -233,17 +215,23 @@ func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
 	s.renderNotFound(w, r, "There is no console page at this address.")
 }
 
-// handleAsset serves the console's embedded static files. The console must
-// render without internet access, so every asset is served from here.
+// assetTypes is the allowlist of embedded static files served under
+// /assets/, with each file's content type. The console must render without
+// internet access, so every asset is served from here.
+var assetTypes = map[string]string{
+	"admin.css":             "text/css; charset=utf-8",
+	"admin.js":              "text/javascript; charset=utf-8",
+	"fonts/inter-400.woff2": "font/woff2",
+	"fonts/inter-500.woff2": "font/woff2",
+	"fonts/inter-600.woff2": "font/woff2",
+	"fonts/OFL.txt":         "text/plain; charset=utf-8",
+}
+
+// handleAsset serves the console's embedded static files.
 func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("file")
-	var contentType string
-	switch name {
-	case "admin.css":
-		contentType = "text/css; charset=utf-8"
-	case "admin.js":
-		contentType = "text/javascript; charset=utf-8"
-	default:
+	contentType, ok := assetTypes[name]
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
@@ -257,9 +245,11 @@ func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(b)
 }
 
-// redirectFlash sends a 303 to path carrying the message=/error= flash
-// query parameters, preserving the console's existing flash contract.
-func redirectFlash(w http.ResponseWriter, r *http.Request, path, message, errMsg string) {
+// redirectFlash sends a 303 to the console page carrying the message=/error=
+// flash in the query and positioning the page at the section anchor. The
+// at= copy lets the render place the flash next to the anchor; browsers do
+// not send fragments, so the server cannot read the hash.
+func redirectFlash(w http.ResponseWriter, r *http.Request, anchor, message, errMsg string) {
 	q := url.Values{}
 	if message != "" {
 		q.Set("message", message)
@@ -267,8 +257,15 @@ func redirectFlash(w http.ResponseWriter, r *http.Request, path, message, errMsg
 	if errMsg != "" {
 		q.Set("error", errMsg)
 	}
+	if anchor != "" {
+		q.Set("at", anchor)
+	}
+	path := "/"
 	if len(q) > 0 {
 		path += "?" + q.Encode()
+	}
+	if anchor != "" {
+		path += "#" + anchor
 	}
 	http.Redirect(w, r, path, http.StatusSeeOther)
 }

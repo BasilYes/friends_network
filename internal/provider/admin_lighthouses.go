@@ -95,71 +95,58 @@ func (s *Server) finishClaim(id string, lh *LighthouseRecord, err error) {
 	}
 }
 
-// removeClaim deletes a job after its terminal state has been observed.
-func (s *Server) removeClaim(id string) {
+// claimForNetwork returns the claim job a network section should show: the
+// pending job when one runs, otherwise the most recent failed job still
+// inside the retention window. Done jobs are skipped; the claimed
+// lighthouse renders from the store like any other row.
+func (s *Server) claimForNetwork(network string) *claimJob {
 	s.claimMu.Lock()
 	defer s.claimMu.Unlock()
-	delete(s.claims, id)
-}
-
-// lighthouseRow is one lighthouse on the list page.
-type lighthouseRow struct {
-	LighthouseRecord
-	NetworkName string
-}
-
-// lighthousesData renders the lighthouses page.
-type lighthousesData struct {
-	pageBase
-	Lighthouses []lighthouseRow
-	Networks    []Network
-	FormNetwork string
-	FormLink    string
-}
-
-func (s *Server) handleLighthouses(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	lighthouses, err := s.svc.store.ListLighthouses(ctx, "")
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+	s.sweepClaimsLocked(s.now())
+	var pending, failed *claimJob
+	for _, job := range s.claims {
+		if job.Network != network || job.State == claimStateDone {
+			continue
+		}
+		if job.State == claimStatePending {
+			pending = job
+			continue
+		}
+		if failed == nil || job.CreatedAt.After(failed.CreatedAt) {
+			failed = job
+		}
 	}
-	networks, err := s.svc.store.ListNetworks(ctx)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+	if pending != nil {
+		cp := *pending
+		return &cp
 	}
-	names := map[string]string{}
-	for _, n := range networks {
-		names[n.ID] = n.Name
+	if failed != nil {
+		cp := *failed
+		return &cp
 	}
-	data := lighthousesData{pageBase: s.basePage(r, "Lighthouses", true), Networks: networks,
-		FormNetwork: r.URL.Query().Get("network")}
-	for _, lh := range lighthouses {
-		data.Lighthouses = append(data.Lighthouses, lighthouseRow{LighthouseRecord: lh, NetworkName: names[lh.NetworkID]})
-	}
-	s.renderPage(w, http.StatusOK, pageLighthouses, data)
+	return nil
 }
 
 // handleLighthouseClaimStart validates the submitted network and claim link,
-// starts the claim in the background, and redirects to the progress page. The
-// claim dials out with a multi-minute timeout, so it must never block the
-// form submission.
+// starts the claim in the background, and lands the console at the network's
+// section, where the in-place progress panel polls the claim. The claim
+// dials out with a multi-minute timeout, so it must never block the form
+// submission.
 func (s *Server) handleLighthouseClaimStart(w http.ResponseWriter, r *http.Request) {
 	network := formString(r, "network")
 	link := formString(r, "link")
 	if _, err := s.svc.store.GetNetworkByName(r.Context(), network); err != nil {
-		redirectFlash(w, r, "/lighthouses", "", fmt.Sprintf("network %q: %v", network, err))
+		redirectFlash(w, r, "overview", "", fmt.Sprintf("network %q: %v", network, err))
 		return
 	}
 	if _, err := claimurl.Parse(link); err != nil {
-		redirectFlash(w, r, "/lighthouses", "", fmt.Sprintf("claim link: %v", err))
+		redirectFlash(w, r, "network-"+network, "", fmt.Sprintf("claim link: %v", err))
 		return
 	}
 	job, existing := s.startClaim(network, link)
 	if existing != nil {
-		redirectFlash(w, r, "/lighthouses/claim/"+existing.ID,
-			fmt.Sprintf("a claim for network %q is already in progress; following its progress", network), "")
+		redirectFlash(w, r, "network-"+network,
+			fmt.Sprintf("a claim for network %q is already in progress; its progress is shown in the section below", network), "")
 		return
 	}
 	// Detach from the request lifetime so the browser redirect does not
@@ -170,87 +157,59 @@ func (s *Server) handleLighthouseClaimStart(w http.ResponseWriter, r *http.Reque
 		lh, err := s.claimFn(ctx, job.Network, job.Link)
 		s.finishClaim(job.ID, lh, err)
 	}()
-	http.Redirect(w, r, "/lighthouses/claim/"+job.ID, http.StatusSeeOther)
+	redirectFlash(w, r, "network-"+network, fmt.Sprintf("claim for network %q started; its progress is shown in the section below", network), "")
 }
 
-// claimData renders the claim progress page.
-type claimData struct {
-	pageBase
-	Pending  bool
-	Failed   bool
-	Network  string
-	Link     string
-	ErrText  string
-	Networks []Network
+// claimStatus is the claim-status endpoint's reply: pending progress, the
+// actionable rejection message, or the claimed lighthouse's id.
+type claimStatus struct {
+	State        string `json:"state"`
+	Error        string `json:"error,omitempty"`
+	LighthouseID string `json:"lighthouse_id,omitempty"`
 }
 
-// handleClaimProgress shows claim progress: a meta-refreshing pending page,
-// an actionable failure that preserves the submitted values, and a redirect
-// to the claimed lighthouse on success. A terminal job is removed once the
-// page observes it; an unknown or expired job is a missing page.
-func (s *Server) handleClaimProgress(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("job")
-	job := s.getClaim(id)
+// handleClaimStatus reports an in-memory claim job's state for the console's
+// same-origin poll. Nothing is persisted, so an unknown or expired job —
+// including every job after a restart — answers 404.
+func (s *Server) handleClaimStatus(w http.ResponseWriter, r *http.Request) {
+	job := s.getClaim(r.PathValue("id"))
 	if job == nil {
-		s.renderNotFound(w, r, "There is no claim in progress at this address. It finished, failed, or expired; check the lighthouse list.")
+		writeJSON(w, http.StatusNotFound, claimStatus{State: "unknown", Error: "no claim in progress at this address"})
 		return
 	}
-	networks, err := s.svc.store.ListNetworks(r.Context())
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	data := claimData{pageBase: s.basePage(r, "Lighthouse claim", true), Network: job.Network, Link: job.Link, Networks: networks}
+	st := claimStatus{State: job.State}
 	switch job.State {
 	case claimStateDone:
-		s.removeClaim(id)
-		http.Redirect(w, r, "/lighthouses/"+job.LighthouseID, http.StatusSeeOther)
-		return
+		st.LighthouseID = job.LighthouseID
 	case claimStateFailed:
-		s.removeClaim(id)
-		data.Failed = true
-		data.ErrText = job.Err
-		s.renderPage(w, http.StatusOK, pageClaim, data)
-		return
-	default:
-		data.Pending = true
-		data.Refresh = 2
-		s.renderPage(w, http.StatusOK, pageClaim, data)
+		st.Error = job.Err
 	}
-}
-
-// lighthouseDetailData renders the lighthouse detail page.
-type lighthouseDetailData struct {
-	pageBase
-	Lh          LighthouseRecord
-	NetworkName string
-}
-
-func (s *Server) handleLighthouseDetail(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	lh, err := s.svc.store.GetLighthouse(r.Context(), id)
-	if err != nil {
-		s.renderNotFound(w, r, fmt.Sprintf("There is no lighthouse %q.", id))
-		return
-	}
-	networkName := ""
-	if n, err := s.svc.store.GetNetwork(r.Context(), lh.NetworkID); err == nil {
-		networkName = n.Name
-	}
-	data := lighthouseDetailData{pageBase: s.basePage(r, "Lighthouse "+lh.ID, true), Lh: *lh, NetworkName: networkName}
-	s.renderPage(w, http.StatusOK, pageLighthouse, data)
+	writeJSON(w, http.StatusOK, st)
 }
 
 // handleLighthouseRevoke revokes a lighthouse behind a confirmation step.
+// The row disappears, so a successful revocation lands at the owning
+// network's section.
 func (s *Server) handleLighthouseRevoke(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !confirmed(r) {
-		redirectFlash(w, r, "/lighthouses/"+id, "", "revocation requires confirmation; no change was made")
+	ctx := r.Context()
+	lh, err := s.svc.store.GetLighthouse(ctx, id)
+	if err != nil {
+		redirectFlash(w, r, "overview", "", err.Error())
 		return
+	}
+	anchor := "lighthouse-" + id
+	if !confirmed(r) {
+		redirectFlash(w, r, anchor, "", "revocation requires confirmation; no change was made")
+		return
+	}
+	section := "overview"
+	if n, nerr := s.svc.store.GetNetwork(ctx, lh.NetworkID); nerr == nil {
+		section = "network-" + n.Name
 	}
 	if err := s.svc.RemoveLighthouse(r.Context(), id); err != nil {
-		redirectFlash(w, r, "/lighthouses/"+id, "", err.Error())
+		redirectFlash(w, r, anchor, "", err.Error())
 		return
 	}
-	redirectFlash(w, r, "/lighthouses", "lighthouse revoked", "")
+	redirectFlash(w, r, section, "lighthouse revoked", "")
 }

@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// TestAdminSettingsPage covers the fingerprint display and the live-session
-// listing.
-func TestAdminSettingsPage(t *testing.T) {
+// TestAdminSettingsArea covers the fingerprint display and the live-session
+// listing in the console's settings section.
+func TestAdminSettingsArea(t *testing.T) {
 	f := seedConsole(t)
 	ctx := context.Background()
 	now := time.Now()
@@ -28,40 +28,40 @@ func TestAdminSettingsPage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rec := consoleGet(f.h, f.cookie, "/settings")
+	rec := consoleGet(f.h, f.cookie, "/")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
-	body := bodyOf(rec)
+	settings := sectionOf(t, bodyOf(rec), "settings")
 
 	// The fingerprint matches the service identity.
 	fp, _ := f.svc.Identity()
-	if !strings.Contains(body, fp) {
-		t.Fatalf("settings page lacks the control-plane fingerprint %q", fp)
+	if !strings.Contains(settings, fp) {
+		t.Fatalf("settings section lacks the control-plane fingerprint %q", fp)
 	}
 
 	// Only live sessions are listed; the current one is marked.
-	if !strings.Contains(body, live.ID) {
+	if !strings.Contains(settings, live.ID) {
 		t.Fatal("live session missing from the listing")
 	}
-	if !strings.Contains(body, f.cookie.Value) || !strings.Contains(body, "this session") {
+	if !strings.Contains(settings, f.cookie.Value) || !strings.Contains(settings, "this session") {
 		t.Fatal("current session not marked in the listing")
 	}
-	if strings.Contains(body, expired.ID) {
+	if strings.Contains(settings, expired.ID) {
 		t.Fatal("expired session listed as active")
 	}
-	if strings.Contains(body, revoked.ID) {
+	if strings.Contains(settings, revoked.ID) {
 		t.Fatal("revoked session listed as active")
 	}
 
 	// The identity rotation form names its consequences and requires typing.
-	if !strings.Contains(body, "invalidates every unused invite") {
+	if !strings.Contains(settings, "invalidates every unused invite") {
 		t.Fatal("rotation form does not name the invite consequence")
 	}
-	if !strings.Contains(body, "must be re-claimed") {
+	if !strings.Contains(settings, "must be re-claimed") {
 		t.Fatal("rotation form does not name the lighthouse consequence")
 	}
-	if !strings.Contains(body, `action="/settings/identity/rotate"`) {
+	if !strings.Contains(settings, `action="/settings/identity/rotate"`) {
 		t.Fatal("rotation form missing")
 	}
 }
@@ -80,7 +80,11 @@ func TestAdminIdentityRotation(t *testing.T) {
 			t.Fatalf("status = %d", rec.Code)
 		}
 		loc := rec.Header().Get("Location")
-		if !strings.Contains(loc, "error=") || !strings.Contains(loc, "rotate") {
+		if anchorOf(t, loc) != "settings" {
+			t.Fatalf("location = %q, want the settings anchor", loc)
+		}
+		_, errMsg := flashOf(t, loc)
+		if errMsg == "" || !strings.Contains(errMsg, "rotate") {
 			t.Fatalf("location = %q", loc)
 		}
 		if fp, _ := f.svc.Identity(); fp != oldFP {
@@ -100,7 +104,11 @@ func TestAdminIdentityRotation(t *testing.T) {
 		if rec.Code != http.StatusSeeOther {
 			t.Fatalf("status = %d", rec.Code)
 		}
-		msg, errMsg := flashOf(t, rec.Header().Get("Location"))
+		loc := rec.Header().Get("Location")
+		if anchorOf(t, loc) != "settings" {
+			t.Fatalf("location = %q, want the settings anchor", loc)
+		}
+		msg, errMsg := flashOf(t, loc)
 		if errMsg != "" {
 			t.Fatalf("rotation failed: %q", errMsg)
 		}
@@ -121,10 +129,10 @@ func TestAdminIdentityRotation(t *testing.T) {
 		if after.RevokedAt == nil {
 			t.Fatal("unused invite survived the identity rotation")
 		}
-		// The settings page shows the new fingerprint.
-		rec = consoleGet(f.h, f.cookie, "/settings")
-		if !strings.Contains(bodyOf(rec), newFP) {
-			t.Fatal("settings page does not show the rotated fingerprint")
+		// The settings area shows the new fingerprint.
+		rec = consoleGet(f.h, f.cookie, "/")
+		if !strings.Contains(sectionOf(t, bodyOf(rec), "settings"), newFP) {
+			t.Fatal("settings area does not show the rotated fingerprint")
 		}
 	})
 }
@@ -145,15 +153,19 @@ func TestAdminSessionRevocation(t *testing.T) {
 		if rec.Code != http.StatusSeeOther {
 			t.Fatalf("status = %d", rec.Code)
 		}
-		if !strings.Contains(rec.Header().Get("Location"), "message=") {
-			t.Fatalf("location = %q", rec.Header().Get("Location"))
+		loc := rec.Header().Get("Location")
+		if anchorOf(t, loc) != "settings" {
+			t.Fatalf("location = %q, want the settings anchor", loc)
+		}
+		if msg, _ := flashOf(t, loc); msg != "session revoked" {
+			t.Fatalf("location = %q", loc)
 		}
 		// The revoked session no longer grants access.
 		if _, err := f.svc.store.GetSession(ctx, other.ID); err == nil {
 			t.Fatal("revoked session still live in the store")
 		}
 		// The current session still works.
-		if rec := consoleGet(f.h, f.cookie, "/settings"); rec.Code != http.StatusOK {
+		if rec := consoleGet(f.h, f.cookie, "/"); rec.Code != http.StatusOK {
 			t.Fatalf("current session broken after revoking another: %d", rec.Code)
 		}
 	})
@@ -185,7 +197,7 @@ func TestAdminSessionRevocation(t *testing.T) {
 }
 
 // TestAdminAuditFiltering covers the action and actor filters, the visible
-// active filters, and the retained window.
+// active filters, and the retained window in the console's audit area.
 func TestAdminAuditFiltering(t *testing.T) {
 	f := seedConsole(t)
 	ctx := context.Background()
@@ -200,51 +212,48 @@ func TestAdminAuditFiltering(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("unfiltered view shows retained entries", func(t *testing.T) {
-		rec := consoleGet(f.h, f.cookie, "/audit")
+	auditOf := func(query string) string {
+		t.Helper()
+		rec := consoleGet(f.h, f.cookie, "/"+query)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d", rec.Code)
+			t.Fatalf("audit view %q: status %d", query, rec.Code)
 		}
-		body := bodyOf(rec)
-		if !strings.Contains(body, "target-host-a") || !strings.Contains(body, "target-nw-b") {
-			t.Fatalf("unfiltered view missing entries: %q", body)
+		return sectionOf(t, bodyOf(rec), "audit")
+	}
+
+	t.Run("unfiltered view shows retained entries", func(t *testing.T) {
+		audit := auditOf("")
+		if !strings.Contains(audit, "target-host-a") || !strings.Contains(audit, "target-nw-b") {
+			t.Fatalf("unfiltered view missing entries: %q", audit)
 		}
-		if strings.Contains(body, "action: ") {
+		if strings.Contains(audit, "action: ") {
 			t.Fatal("inactive filter shown as active")
 		}
 	})
 
 	t.Run("action filter narrows and stays visible", func(t *testing.T) {
-		rec := consoleGet(f.h, f.cookie, "/audit?action=host.revoke")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d", rec.Code)
-		}
-		body := bodyOf(rec)
-		if !strings.Contains(body, "target-host-a") {
+		audit := auditOf("?action=host.revoke")
+		if !strings.Contains(audit, "target-host-a") {
 			t.Fatal("filtered view missing the matching entry")
 		}
-		if strings.Contains(body, "target-nw-b") {
+		if strings.Contains(audit, "target-nw-b") {
 			t.Fatal("filtered view shows a non-matching action")
 		}
-		if !strings.Contains(body, "action: host.revoke") {
+		if !strings.Contains(audit, "action: host.revoke") {
 			t.Fatal("active action filter not visible")
 		}
 		// The filter survives in the form for adjustment.
-		if !strings.Contains(body, `value="host.revoke"`) {
+		if !strings.Contains(audit, `value="host.revoke"`) {
 			t.Fatal("filter value not preserved in the form")
 		}
 	})
 
 	t.Run("actor filter narrows", func(t *testing.T) {
-		rec := consoleGet(f.h, f.cookie, "/audit?actor=system")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d", rec.Code)
-		}
-		body := bodyOf(rec)
-		if !strings.Contains(body, "target-nw-b") {
+		audit := auditOf("?actor=system")
+		if !strings.Contains(audit, "target-nw-b") {
 			t.Fatal("actor filter missing the matching entry")
 		}
-		if strings.Contains(body, "target-host-a") {
+		if strings.Contains(audit, "target-host-a") {
 			t.Fatal("actor filter shows a non-matching entry")
 		}
 	})
@@ -259,15 +268,11 @@ func TestAdminAuditFiltering(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		rec := consoleGet(f.h, f.cookie, "/audit")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d", rec.Code)
-		}
-		body := bodyOf(rec)
-		if strings.Contains(body, "target-gone") {
+		audit := auditOf("")
+		if strings.Contains(audit, "target-gone") {
 			t.Fatal("entry outside the retained window is shown")
 		}
-		if !strings.Contains(body, "target-fill") {
+		if !strings.Contains(audit, "target-fill") {
 			t.Fatal("entries inside the retained window are missing")
 		}
 	})

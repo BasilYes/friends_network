@@ -1,0 +1,342 @@
+{{define "flash"}}
+{{if .Message}}<div class="flash flash-ok" role="status">{{.Message}}</div>{{end}}
+{{if .Error}}<div class="flash flash-err" role="alert">{{.Error}}</div>{{end}}
+{{end}}
+
+{{define "chevron"}}<svg class="chev" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 1l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>{{end}}
+
+{{define "content"}}
+<section class="card next-step" id="overview">
+  <h1>Overview</h1>
+  {{template "flash" .}}
+  <h2 class="next-heading">{{.NextStep.Heading}}</h2>
+  <p>{{.NextStep.Detail}}</p>
+  <p><a class="button" href="{{.NextStep.ActionURL}}">{{.NextStep.ActionLabel}}</a></p>
+  <div class="counts">
+    <div class="count"><span class="count-num">{{.Counts.Networks}}</span><span class="count-label">Networks</span></div>
+    <div class="count"><span class="count-num">{{.Counts.Lighthouses}}</span><span class="count-label">Lighthouses</span></div>
+    <div class="count"><span class="count-num">{{.Counts.HostsActive}}</span><span class="count-label">Active hosts</span></div>
+    <div class="count"><span class="count-num">{{.Counts.HostsStale}}</span><span class="count-label">Stale hosts</span></div>
+    <div class="count"><span class="count-num">{{.Counts.HostsExpiring}}</span><span class="count-label">Expiring certs</span></div>
+    <div class="count"><span class="count-num">{{.Counts.HostsRevoked}}</span><span class="count-label">Revoked hosts</span></div>
+    <div class="count"><span class="count-num">{{.Counts.UsableInvites}}</span><span class="count-label">Usable invites</span></div>
+    <div class="count"><span class="count-num">{{.Counts.LiveSessions}}</span><span class="count-label">Admin sessions</span></div>
+  </div>
+</section>
+
+<section class="card" id="create-network">
+  <h2>Create a network</h2>
+  {{if .CreateError}}<div class="flash flash-err" role="alert">{{.CreateError}}</div>{{end}}
+  <p class="muted">A new network gets a random IPv6 ULA /64 and IPv4 /24 and its own certificate authority. Leave groups empty to start with the default catalog (admin, friends, family).</p>
+  <form method="post" action="/networks" class="stack">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="name">Name</label>
+    <input id="name" name="name" value="{{.FormName}}" required>
+    <label for="groups">Groups (comma separated)</label>
+    <input id="groups" name="groups" value="{{.FormGroups}}">
+    <button type="submit">Create network</button>
+  </form>
+</section>
+
+{{range .Networks}}{{template "net_section" .}}{{end}}
+
+{{template "audit_area" .}}
+{{template "settings_area" .}}
+{{end}}
+
+{{define "net_section"}}
+<section class="net-section" id="network-{{.Name}}">
+  <div class="net-head">
+    <h2>Network {{.Name}}</h2>
+    <span class="chip">{{.State}}</span>
+  </div>
+  {{template "flash" .}}
+  <dl class="props">
+    <div><dt>IPv6 prefix</dt><dd>{{.PrefixV6}}</dd></div>
+    <div><dt>IPv4 prefix</dt><dd>{{.PrefixV4}}</dd></div>
+    <div><dt>Groups</dt><dd>{{join .Groups ", "}}</dd></div>
+    <div><dt>Revision</dt><dd>{{.Revision}}</dd></div>
+    <div><dt>Created</dt><dd>{{.CreatedAt.Format "2006-01-02 15:04"}}</dd></div>
+  </dl>
+
+  <div class="card">
+    <h3>Certificate authorities</h3>
+    <div class="table-wrap">
+    <table>
+      <tr><th>Name</th><th>Fingerprint</th><th>Valid</th><th>Status</th><th></th></tr>
+      {{range .CAs}}<tr>
+        <td>{{.Name}}</td>
+        <td><code class="fp">{{.Fingerprint}}</code></td>
+        <td>{{.NotBefore.Format "2006-01-02"}} → {{.NotAfter.Format "2006-01-02"}}</td>
+        <td><span class="badge badge-{{.StatusLabel}}">{{.StatusLabel}}</span></td>
+        <td>
+          {{if .IsPredecessor}}
+          <form method="post" action="/networks/{{$.Network.Name}}/ca/retire" class="inline">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button type="submit" class="button-small">Retire predecessor</button>
+          </form>
+          {{end}}
+        </td>
+      </tr>{{end}}
+    </table>
+    </div>
+    <form method="post" action="/networks/{{.Network.Name}}/ca/rotate" class="inline">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button type="submit">Rotate CA</button>
+    </form>
+    <p class="muted">Rotation creates a successor CA and keeps the predecessor in the trust bundle. Retirement is refused while a live host certificate still depends on the predecessor.</p>
+  </div>
+
+  <div class="card">
+    <h3>Lighthouses</h3>
+    {{if .Lighthouses}}
+      {{range .Lighthouses}}
+      <details class="row" id="lighthouse-{{.ID}}">
+        <summary>{{template "chevron"}}<span class="row-title"><code>{{.ID}}</code></span>
+          <span class="row-meta">{{.TransferAddress}}</span>
+          <span class="row-meta">{{.UnderlayAddress}}</span>
+          <span class="badge">{{.Status}}</span>
+        </summary>
+        <div class="row-detail">
+          <dl class="props">
+            <div><dt>Instance ID</dt><dd>{{.InstanceID}}</dd></div>
+            <div><dt>Transfer endpoint</dt><dd>{{.TransferAddress}}</dd></div>
+            <div><dt>Underlay address</dt><dd>{{.UnderlayAddress}}</dd></div>
+            <div><dt>Nebula UDP port</dt><dd>{{.UDPPort}}</dd></div>
+            <div><dt>Overlay addresses</dt><dd>{{join .OverlayIPs ", "}}</dd></div>
+            <div><dt>Groups</dt><dd>{{join .Groups ", "}}</dd></div>
+            <div><dt>Status</dt><dd>{{.Status}}</dd></div>
+            <div><dt>Last seen</dt><dd>{{.LastSeen.Format "2006-01-02 15:04"}}</dd></div>
+            <div><dt>Created</dt><dd>{{.CreatedAt.Format "2006-01-02 15:04"}}</dd></div>
+          </dl>
+          <form method="post" action="/lighthouses/{{.ID}}/revoke" class="stack">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="confirm" value="revoke">
+            <label for="lh-revoke-{{.ID}}">Confirm revocation</label>
+            <input id="lh-revoke-{{.ID}}" type="checkbox" name="agree" required>
+            <button type="submit" class="danger">Revoke lighthouse</button>
+          </form>
+          <p class="muted">Revocation closes the outbound tunnel, stops the lighthouse's transfer listener for this provider, and removes the registration. Hosts lose their relay path to this provider until another lighthouse is claimed.</p>
+        </div>
+      </details>{{end}}
+    {{else}}<p class="muted">No lighthouse claimed for this network. Invites are unavailable until one is claimed.</p>{{end}}
+    {{if .ClaimPending}}<div class="claim-panel" data-claim-job="{{.ClaimJobID}}" role="status">
+      <span class="claim-dot" aria-hidden="true"></span>Claiming a lighthouse for this network… the claim connects outbound, verifies the lighthouse's TLS pin, and provisions the certificate; this panel updates on its own.
+    </div>{{end}}
+    {{if .ClaimFailed}}<div class="claim-panel claim-failed" role="alert">
+      <p class="flash flash-err">{{.ClaimError}}</p>
+      <p class="muted">The claim link is single-use: if the lighthouse already recorded the code, ask its operator for a fresh link before retrying. Your submission is preserved in the form below.</p>
+    </div>{{end}}
+    <form method="post" action="/lighthouses/claim" class="stack">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label for="claim-network-{{.Network.Name}}">Network</label>
+      <select id="claim-network-{{.Network.Name}}" name="network" required>
+        {{range .AllNetworks}}<option value="{{.}}"{{if eq . $.Network.Name}} selected{{end}}>{{.}}</option>{{end}}
+      </select>
+      <label for="claim-link-{{.Network.Name}}">Claim link</label>
+      <input id="claim-link-{{.Network.Name}}" name="link" value="{{.FormLink}}" placeholder="friendsnet-lighthouse://claim?host=…&port=…&pin=…&code=…" required>
+      <button type="submit">Start claim</button>
+    </form>
+    <p class="muted">Paste the claim link printed by <code>fnl claim</code> on the lighthouse machine. The claim runs in the background; progress is shown in place.</p>
+  </div>
+
+  <div class="card">
+    <h3>Hosts</h3>
+    {{if .Hosts}}
+      {{range .Hosts}}
+      <details class="row" id="host-{{.ID}}">
+        <summary>{{template "chevron"}}<span class="row-title">{{.Name}}</span>
+          <span class="badge badge-{{.Status}}">{{.Status}}</span>
+          <span class="row-meta">{{join .Groups ", "}}</span>
+          <span class="row-meta">{{.CertNotAfter.Format "2006-01-02"}}{{if .Expiring}} <span class="badge badge-expiring">expiring</span>{{end}}</span>
+          <span class="row-meta">seen {{.LastSeen.Format "2006-01-02 15:04"}}</span>
+        </summary>
+        <div class="row-detail">
+          <dl class="props">
+            <div><dt>Device</dt><dd>{{.DeviceID}}</dd></div>
+            <div><dt>Certificate fingerprint</dt><dd><code class="fp">{{.CertFingerprint}}</code></dd></div>
+            <div><dt>Certificate validity</dt><dd>{{.CertNotBefore.Format "2006-01-02"}} → {{.CertNotAfter.Format "2006-01-02"}}</dd></div>
+            <div><dt>Overlay addresses</dt><dd>{{join .Addresses ", "}}</dd></div>
+            <div><dt>Applied revision</dt><dd>{{.AppliedRevision}}</dd></div>
+            <div><dt>Transfer endpoint</dt><dd>{{.TransferEndpoint}}</dd></div>
+            <div><dt>Last seen</dt><dd>{{.LastSeen.Format "2006-01-02 15:04"}}</dd></div>
+          </dl>
+          <form method="post" action="/hosts/{{.ID}}/groups" class="stack">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <label for="groups-{{.ID}}">Groups (comma separated)</label>
+            <input id="groups-{{.ID}}" name="groups" value="{{join .Groups ", "}}">
+            <button type="submit">Save groups</button>
+          </form>
+          <p class="muted">Changing groups reissues the host certificate with the same public key and addresses and publishes the updated entry to the lighthouse cache. Groups must exist in the network catalog: {{join $.Network.Groups ", "}}.</p>
+          <form method="post" action="/hosts/{{.ID}}/revoke" class="stack">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="confirm" value="revoke">
+            <label for="host-revoke-{{.ID}}">Confirm revocation</label>
+            <input id="host-revoke-{{.ID}}" type="checkbox" name="agree" required>
+            <button type="submit" class="danger">Revoke host</button>
+          </form>
+          <p class="muted">Revocation adds the certificate fingerprint to the network blocklist, deletes the cached entry, and publishes the blocklist to the remaining hosts. The device must re-enroll with a new invite to return.</p>
+        </div>
+      </details>{{end}}
+    {{else}}<p class="muted">No hosts enrolled in this network yet.</p>{{end}}
+  </div>
+
+  <div class="card">
+    <h3>Invites</h3>
+    {{if .OneShot}}
+    <div class="oneshot">
+      <h4>Share this invite link now</h4>
+      <p class="flash flash-warn" role="alert">This link is shown <strong>only once</strong> and cannot be shown again. Only a hash of its token is stored.</p>
+      <p>Expires {{.OneShot.Expires.Format "2006-01-02 15:04"}}.</p>
+      <div class="copyrow">
+        <input id="invite-link-{{.OneShot.InviteID}}" class="linkbox" value="{{.OneShot.Link}}" readonly>
+        <button type="button" class="copy" data-copy="#invite-link-{{.OneShot.InviteID}}">Copy link</button>
+      </div>
+      <p class="muted">If copying fails, select the text above and copy manually.</p>
+      <p>Enroll a device with:
+        <code class="block">fn join &lt;invite-url&gt; --expected-cp {{.OneShot.Fingerprint}} --expected-ca &lt;ca-fingerprint&gt;</code>
+      </p>
+    </div>
+    {{end}}
+    {{if .InviteError}}<div class="flash flash-err" role="alert">{{.InviteError}}</div>{{end}}
+    {{if .Invites}}
+      {{range .Invites}}
+      <details class="row" id="invite-{{.ID}}">
+        <summary>{{template "chevron"}}<span class="row-title"><code>{{.ID}}</code></span>
+          <span class="row-meta">{{.ProposedName}}</span>
+          <span class="row-meta">expires {{.ExpiresAt.Format "2006-01-02 15:04"}}</span>
+          <span class="badge badge-{{.StatusLabel}}">{{.StatusLabel}}</span>
+        </summary>
+        <div class="row-detail">
+          <dl class="props">
+            <div><dt>Proposed groups</dt><dd>{{join .ProposedGroups ", "}}</dd></div>
+            <div><dt>Created</dt><dd>{{.CreatedAt.Format "2006-01-02 15:04"}}</dd></div>
+            <div><dt>Expires</dt><dd>{{.ExpiresAt.Format "2006-01-02 15:04"}}</dd></div>
+            <div><dt>Status</dt><dd><span class="badge badge-{{.StatusLabel}}">{{.StatusLabel}}</span></dd></div>
+          </dl>
+          {{if .Revocable}}
+          <form method="post" action="/invites/{{.ID}}/revoke" class="stack">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="confirm" value="revoke">
+            <label for="invite-revoke-{{.ID}}">Confirm revocation</label>
+            <input id="invite-revoke-{{.ID}}" type="checkbox" name="agree" required>
+            <button type="submit" class="danger">Revoke invite</button>
+          </form>
+          <p class="muted">Revocation makes the link unusable immediately and removes its published hash from the lighthouse.</p>
+          {{end}}
+        </div>
+      </details>{{end}}
+    {{else}}<p class="muted">No invites for this network.</p>{{end}}
+    <p class="muted">Links are shown once at creation and cannot be retrieved later; only a token hash is stored.</p>
+    <form method="post" action="/invites" class="stack">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label for="invite-network-{{.Network.Name}}">Network</label>
+      <select id="invite-network-{{.Network.Name}}" name="network" required>
+        {{range .AllNetworks}}<option value="{{.}}"{{if eq . $.Network.Name}} selected{{end}}>{{.}}</option>{{end}}
+      </select>
+      <label for="invite-name-{{.Network.Name}}">Proposed host name (optional)</label>
+      <input id="invite-name-{{.Network.Name}}" name="name" value="{{.InviteFormName}}">
+      <label for="invite-groups-{{.Network.Name}}">Proposed groups (comma separated)</label>
+      <input id="invite-groups-{{.Network.Name}}" name="groups" value="{{.InviteFormGroups}}">
+      <label for="invite-days-{{.Network.Name}}">Expires in (days)</label>
+      <input id="invite-days-{{.Network.Name}}" name="days" value="{{.InviteFormDays}}" inputmode="numeric">
+      <button type="submit">Create invite</button>
+    </form>
+  </div>
+
+  <div class="card card-danger">
+    <h3>Delete network</h3>
+    <p class="muted">Deleting removes the network together with its CAs, lighthouse registrations, and invites. It is refused while the network still has hosts. Type the network name to confirm.</p>
+    <form method="post" action="/networks/{{.Network.Name}}/delete" class="stack">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label for="confirm-{{.Network.Name}}">Type <code>{{.Network.Name}}</code> to confirm deletion</label>
+      <input id="confirm-{{.Network.Name}}" name="confirm" autocomplete="off" required>
+      <button type="submit" class="danger">Delete network</button>
+    </form>
+  </div>
+</section>
+{{end}}
+
+{{define "audit_area"}}
+<section class="card" id="audit">
+  <h2>Audit log</h2>
+  {{template "flash" .Audit}}
+  <p class="muted">The most recent {{.Audit.Window}} entries are retained{{if .Audit.HasFilters}}; filters are active{{end}}.</p>
+  <form method="get" action="/#audit" class="filter">
+    <label for="action">Action</label>
+    <input id="action" name="action" value="{{.Audit.FilterAction}}" placeholder="e.g. host.revoke">
+    <label for="actor">Actor</label>
+    <input id="actor" name="actor" value="{{.Audit.FilterActor}}" placeholder="e.g. admin">
+    <button type="submit">Apply</button>
+    {{if .Audit.HasFilters}}<a class="button button-small" href="/#audit">Clear filters</a>{{end}}
+  </form>
+  {{if .Audit.ActiveChips}}
+  <p class="chips">
+    {{range .Audit.ActiveChips}}<span class="chip">{{.}}</span>{{end}}
+  </p>
+  {{end}}
+  {{if .Audit.Entries}}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr>
+    {{range .Audit.Entries}}<tr>
+      <td>{{.At.Format "2006-01-02 15:04:05"}}</td>
+      <td>{{.Actor}}</td>
+      <td>{{.Action}}</td>
+      <td>{{.Target}}</td>
+      <td><code class="block">{{.Details}}</code></td>
+    </tr>{{end}}
+  </table>
+  </div>
+  {{else}}<p class="muted">No matching entries.</p>{{end}}
+</section>
+{{end}}
+
+{{define "settings_area"}}
+<section class="card" id="settings">
+  <h2>Provider settings</h2>
+  {{template "flash" .Settings}}
+  <dl class="props">
+    <div><dt>Provider</dt><dd>{{.ProviderName}}</dd></div>
+    <div><dt>Control-plane fingerprint</dt><dd><code class="fp">{{.Fingerprint}}</code></dd></div>
+    <div><dt>Created</dt><dd>{{.Settings.ProviderCreated.Format "2006-01-02 15:04"}}</dd></div>
+    <div><dt>Certificate lifetime</dt><dd>{{.Settings.CertLifetimeDays}} days</dd></div>
+  </dl>
+  <p class="muted">Devices verify the control-plane fingerprint when joining. Distribute it through a channel you already trust.</p>
+
+  <div class="danger-block">
+    <h3>Rotate control-plane identity</h3>
+    <p class="muted">Rotation generates a new signing key and certificate. It <strong>invalidates every unused invite</strong>, and every lighthouse pinned to the old identity must be re-claimed before hosts can fetch state again. This cannot be undone.</p>
+    <form method="post" action="/settings/identity/rotate" class="stack">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label for="identity-confirm">Type <code>rotate</code> to confirm</label>
+      <input id="identity-confirm" name="confirm" autocomplete="off" required>
+      <button type="submit" class="danger">Rotate identity</button>
+    </form>
+  </div>
+
+  <h3>Active sessions</h3>
+  {{if .Settings.Sessions}}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Session</th><th>Created</th><th>Expires</th><th></th></tr>
+    {{range .Settings.Sessions}}<tr>
+      <td><code>{{.ID}}</code>{{if .Current}} <span class="badge badge-active">this session</span>{{end}}</td>
+      <td>{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
+      <td>{{.ExpiresAt.Format "2006-01-02 15:04"}}</td>
+      <td>
+        {{if not .Current}}
+        <form method="post" action="/settings/sessions/{{.ID}}/revoke" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="confirm" value="revoke">
+          <button type="submit" class="button-small">Revoke</button>
+        </form>
+        {{end}}
+      </td>
+    </tr>{{end}}
+  </table>
+  </div>
+  {{else}}<p class="muted">No other active sessions.</p>{{end}}
+  <p class="muted">Revoking the current session signs you out.</p>
+</section>
+{{end}}
