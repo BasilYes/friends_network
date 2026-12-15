@@ -7,7 +7,7 @@ ARCHES := amd64 arm64
 IMAGE_NAME ?= friendsnet/fnl
 LIGHTHOUSE_ARCHES ?= $(ARCHES)
 
-.PHONY: all build test test-docker test-e2e-docker test-e2e-nebula vet dist clean install-check deb rpm \
+.PHONY: all build test test-docker test-e2e-docker test-e2e-nebula test-installer vet dist clean install-check deb rpm \
 	lighthouse-image dist-lighthouse test-lighthouse-image
 
 all: build
@@ -36,6 +36,9 @@ test-e2e-docker:
 test-e2e-nebula:
 	./scripts/docker-e2e-nebula.sh
 
+test-installer:
+	./scripts/test-installer.sh
+
 vet:
 	go vet ./...
 
@@ -47,10 +50,12 @@ dist:
 	@mkdir -p $(DIST)
 	@rm -rf $(DIST)/friendsnet-linux-*/ $(DIST)/friendsnet-linux-*.tar.gz
 	@for arch in $(ARCHES); do \
-	  mkdir -p $(DIST)/friendsnet-linux-$$arch; \
+	  mkdir -p $(DIST)/friendsnet-linux-$$arch/systemd; \
 	  for b in fnd fn fnl; do \
 	    CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o $(DIST)/friendsnet-linux-$$arch/$$b ./cmd/$$b || exit 1; \
 	  done; \
+	  install -m 0755 deploy/install.sh $(DIST)/friendsnet-linux-$$arch/install.sh; \
+	  cp deploy/systemd/*.service.in $(DIST)/friendsnet-linux-$$arch/systemd/; \
 	  (cd $(DIST) && tar czf friendsnet-linux-$$arch.tar.gz friendsnet-linux-$$arch); \
 	done
 	cd $(DIST) && sha256sum friendsnet-linux-*.tar.gz > SHA256SUMS

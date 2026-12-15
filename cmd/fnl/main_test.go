@@ -1,9 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"context"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -14,13 +11,7 @@ import (
 	"testing"
 
 	"github.com/basilyes/friends_network/internal/lighthouse"
-	"github.com/basilyes/friends_network/internal/userservice"
 )
-
-// errReader fails if initialization ever reads from input.
-type errReader struct{}
-
-func (errReader) Read([]byte) (int, error) { return 0, errors.New("unexpected read") }
 
 // writeLighthouseConfig creates a minimal instance directory whose admin
 // endpoint points at addr.
@@ -101,150 +92,152 @@ func TestDefaultDirHonorsEnv(t *testing.T) {
 	}
 }
 
-func TestInitInteractivePrompts(t *testing.T) {
-	original := isTerminal
-	t.Cleanup(func() { isTerminal = original })
-	isTerminal = func(io.Reader, io.Writer) bool { return true }
-
-	var out, errOut bytes.Buffer
+func TestInitCommandRemoved(t *testing.T) {
 	dir := t.TempDir()
-	// name default, public host, claim port, transfer start/end, and the UDP
-	// range start/end defaults.
-	input := "\n127.0.0.1\n\n\n\n\n\n"
-	if err := runInit([]string{"--dir", dir, "--no-service"}, strings.NewReader(input), &out, &errOut); err != nil {
-		t.Fatal(err)
+	t.Setenv("FNL_DIR", dir)
+	for _, args := range [][]string{
+		{"init"},
+		{"init", "--public-host", "127.0.0.1"},
+	} {
+		err := run(args)
+		if err == nil {
+			t.Fatalf("%v was accepted", args)
+		}
+		if !strings.Contains(err.Error(), "unknown command") {
+			t.Fatalf("%v error = %v, want unknown command", args, err)
+		}
 	}
-	if !lighthouse.Exists(dir) {
-		t.Fatal("interactive init did not create the lighthouse")
-	}
-	cfg, err := lighthouse.LoadConfig(lighthouse.Layout(dir).ConfigPath)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.PublicHost != "127.0.0.1" {
-		t.Fatalf("public host = %q", cfg.PublicHost)
+	if len(entries) != 0 {
+		t.Fatalf("removed init command created files: %v", entries)
 	}
 }
 
-func TestInitNonInteractiveDoesNotPrompt(t *testing.T) {
-	var out, errOut bytes.Buffer
+func TestServeMissingConfigIsActionableAndCreatesNoState(t *testing.T) {
 	dir := t.TempDir()
-	err := runInit([]string{"--dir", dir, "--name", "lh1", "--public-host", "127.0.0.1", "--no-service"},
-		errReader{}, &out, &errOut)
-	if err != nil {
-		t.Fatalf("init read from non-terminal input or failed: %v", err)
-	}
-	if !lighthouse.Exists(dir) {
-		t.Fatal("lighthouse was not initialized")
-	}
-	if strings.Contains(out.String(), "[Y/n]") {
-		t.Fatalf("non-terminal init prompted:\n%s", out.String())
-	}
-}
-
-func TestInitNoServiceRunsNoCommands(t *testing.T) {
-	original := newInstaller
-	t.Cleanup(func() { newInstaller = original })
-	newInstaller = func() (*userservice.Installer, error) {
-		t.Fatal("service installer consulted with --no-service")
-		return nil, nil
-	}
-
-	var out, errOut bytes.Buffer
-	dir := t.TempDir()
-	if err := runInit([]string{"--dir", dir, "--public-host", "127.0.0.1", "--yes", "--no-service"},
-		strings.NewReader(""), &out, &errOut); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestInitServiceInstallsChildNebulaUnit(t *testing.T) {
-	original := newInstaller
-	t.Cleanup(func() { newInstaller = original })
-	unitDir := t.TempDir()
-	var cmds [][]string
-	newInstaller = func() (*userservice.Installer, error) {
-		return &userservice.Installer{
-			Dir:  unitDir,
-			User: "tester",
-			Run: func(_ context.Context, name string, args ...string) error {
-				cmds = append(cmds, append([]string{name}, args...))
-				return nil
-			},
-		}, nil
-	}
-
-	var out, errOut bytes.Buffer
-	dir := t.TempDir()
-	if err := runInit([]string{"--dir", dir, "--name", "lh1", "--public-host", "127.0.0.1", "--service"},
-		strings.NewReader(""), &out, &errOut); err != nil {
-		t.Fatal(err)
-	}
-	unit := filepath.Join(unitDir, "friendsnet-lighthouse-lh1.service")
-	content, err := os.ReadFile(unit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(content), "--nebula-mode child") {
-		t.Fatalf("user unit does not force child Nebula:\n%s", content)
-	}
-	cfg, err := lighthouse.LoadConfig(lighthouse.Layout(dir).ConfigPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.NebulaMode != lighthouse.NebulaModeChild {
-		t.Fatalf("config mode = %q, want child", cfg.NebulaMode)
-	}
-	if len(cmds) < 2 {
-		t.Fatalf("service commands missing: %v", cmds)
-	}
-}
-
-func TestInitRejectsPrivilegedPortForUserService(t *testing.T) {
-	var out, errOut bytes.Buffer
-	err := runInit([]string{"--dir", t.TempDir(), "--public-host", "127.0.0.1", "--service", "--claim-port", "443"},
-		strings.NewReader(""), &out, &errOut)
+	err := run([]string{"serve", "--dir", dir})
 	if err == nil {
-		t.Fatal("privileged claim port accepted for a user service")
+		t.Fatal("serve succeeded without config.json")
 	}
-	if !strings.Contains(err.Error(), "requires root") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-func TestInitServiceAndNoServiceConflict(t *testing.T) {
-	var out, errOut bytes.Buffer
-	if err := runInit([]string{"--dir", t.TempDir(), "--public-host", "127.0.0.1", "--service", "--no-service"},
-		strings.NewReader(""), &out, &errOut); err == nil {
-		t.Fatal("conflicting service flags accepted")
-	}
-}
-
-func TestInitServiceRefusesUnitCollision(t *testing.T) {
-	unitDir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", unitDir)
-	if err := os.MkdirAll(filepath.Join(unitDir, "systemd", "user"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	other := t.TempDir()
-	unit := filepath.Join(unitDir, "systemd", "user", "friendsnet-lighthouse-lh1.service")
-	content := "[Unit]\nDescription=other\n\n[Service]\nExecStart=/usr/local/bin/fnl serve --dir " + other + " --nebula-mode child\n"
-	if err := os.WriteFile(unit, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	var out, errOut bytes.Buffer
-	dir := t.TempDir()
-	err := runInit([]string{"--dir", dir, "--name", "lh1", "--public-host", "127.0.0.1", "--yes", "--service"},
-		strings.NewReader(""), &out, &errOut)
-	if err == nil {
-		t.Fatal("service install overwrote a unit serving another directory")
-	}
-	if !strings.Contains(err.Error(), "already serves") {
-		t.Fatalf("unexpected collision error: %v", err)
+	configPath := lighthouse.Layout(dir).ConfigPath
+	for _, want := range []string{configPath, lighthouse.MinimalConfigExample, "public_host"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("missing-config error %q does not mention %q", err, want)
+		}
 	}
 	if lighthouse.Exists(dir) {
-		t.Fatal("collision created lighthouse state before failing")
+		t.Fatal("serve without config created state")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("serve without config created files: %v", entries)
+	}
+}
+
+func TestServeInitializesStateOnFirstRunAndReusesIt(t *testing.T) {
+	// Occupy the claim address so serve initializes state and then fails to
+	// bind, letting the test inspect the first-run result without blocking.
+	blocked, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocked.Close()
+
+	dir := t.TempDir()
+	cfg := lighthouse.DefaultConfig("lh-test", "127.0.0.1")
+	cfg.ClaimAddr = blocked.Addr().String()
+	cfg.AdminAddr = "127.0.0.1:0"
+	if err := cfg.Save(lighthouse.Layout(dir).ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	configBefore, err := os.ReadFile(lighthouse.Layout(dir).ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := run([]string{"serve", "--dir", dir}); err == nil {
+		t.Fatal("serve succeeded on an occupied claim address")
+	}
+	if !lighthouse.Exists(dir) {
+		t.Fatal("first serve did not create state.json")
+	}
+	st, err := lighthouse.LoadState(lighthouse.Layout(dir).StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.InstanceID == "" || st.TLSPin == "" || st.IdentityPrivPEM == "" || st.NebulaPrivPEM == "" {
+		t.Fatalf("first serve wrote incomplete state: %+v", st)
+	}
+	if st.ClaimCodeHash != "" {
+		t.Fatal("first serve generated a claim code")
+	}
+	stateBefore, err := os.ReadFile(lighthouse.Layout(dir).StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configAfter, err := os.ReadFile(lighthouse.Layout(dir).ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(configBefore) != string(configAfter) {
+		t.Fatal("serve rewrote config.json")
+	}
+
+	if err := run([]string{"serve", "--dir", dir}); err == nil {
+		t.Fatal("repeat serve succeeded on an occupied claim address")
+	}
+	stateAfter, err := os.ReadFile(lighthouse.Layout(dir).StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(stateBefore) != string(stateAfter) {
+		t.Fatal("repeat serve rewrote existing state")
+	}
+}
+
+func TestStatusBeforeServeReportsNotInitialized(t *testing.T) {
+	dir := t.TempDir()
+	cfg := lighthouse.DefaultConfig("lh-test", "127.0.0.1")
+	cfg.ClaimAddr = "127.0.0.1:1"
+	cfg.AdminAddr = "127.0.0.1:1"
+	if err := cfg.Save(lighthouse.Layout(dir).ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	err := cmdStatus([]string{"--dir", dir})
+	if err == nil {
+		t.Fatal("status succeeded before serve")
+	}
+	for _, want := range []string{"not initialized", "fnl serve"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("status error %q does not mention %q", err, want)
+		}
+	}
+	if lighthouse.Exists(dir) {
+		t.Fatal("status before serve created state")
+	}
+}
+
+func TestDirFlagOverridesEnvironment(t *testing.T) {
+	envDir := t.TempDir()
+	flagDir := t.TempDir()
+	t.Setenv("FNL_DIR", envDir)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(envDir, "xdg"))
+
+	err := run([]string{"serve", "--dir", flagDir})
+	if err == nil {
+		t.Fatal("serve succeeded without config.json")
+	}
+	if !strings.Contains(err.Error(), filepath.Join(flagDir, "config.json")) {
+		t.Fatalf("--dir did not override FNL_DIR: %v", err)
+	}
+	if strings.Contains(err.Error(), envDir) {
+		t.Fatalf("--dir error mentions environment directory: %v", err)
 	}
 }
 
@@ -328,71 +321,6 @@ func TestRevokeTargetsBinding(t *testing.T) {
 	}
 	if rec.query[3] != "" {
 		t.Fatalf("bare revoke query = %q", rec.query[3])
-	}
-}
-
-func TestInitUDPPortAlias(t *testing.T) {
-	var out, errOut bytes.Buffer
-	dir := t.TempDir()
-	if err := runInit([]string{"--dir", dir, "--public-host", "127.0.0.1", "--yes", "--no-service", "--udp-port", "5555"},
-		strings.NewReader(""), &out, &errOut); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := lighthouse.LoadConfig(lighthouse.Layout(dir).ConfigPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.UDPPortStart != 5555 || cfg.UDPPortEnd != 5555 {
-		t.Fatalf("alias range = %d-%d", cfg.UDPPortStart, cfg.UDPPortEnd)
-	}
-	if err := runInit([]string{"--dir", t.TempDir(), "--public-host", "127.0.0.1", "--yes", "--no-service",
-		"--udp-port", "5555", "--udp-port-start", "6000"}, strings.NewReader(""), &out, &errOut); err == nil {
-		t.Fatal("conflicting udp port flags accepted")
-	}
-}
-
-func TestInitUDPRangeSingleFlagCollapsesToPort(t *testing.T) {
-	cases := []struct {
-		name      string
-		args      []string
-		wantStart int
-		wantEnd   int
-	}{
-		{"start only", []string{"--udp-port-start", "7000"}, 7000, 7000},
-		{"end only", []string{"--udp-port-end", "7016"}, 7016, 7016},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var out, errOut bytes.Buffer
-			dir := t.TempDir()
-			args := append([]string{"--dir", dir, "--public-host", "127.0.0.1", "--yes", "--no-service"}, tc.args...)
-			if err := runInit(args, strings.NewReader(""), &out, &errOut); err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := lighthouse.LoadConfig(lighthouse.Layout(dir).ConfigPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cfg.UDPPortStart != tc.wantStart || cfg.UDPPortEnd != tc.wantEnd {
-				t.Fatalf("range = %d-%d, want %d-%d", cfg.UDPPortStart, cfg.UDPPortEnd, tc.wantStart, tc.wantEnd)
-			}
-		})
-	}
-}
-
-func TestInitOutputsNoClaimURL(t *testing.T) {
-	var out, errOut bytes.Buffer
-	dir := t.TempDir()
-	if err := runInit([]string{"--dir", dir, "--public-host", "127.0.0.1", "--yes", "--no-service"},
-		strings.NewReader(""), &out, &errOut); err != nil {
-		t.Fatal(err)
-	}
-	text := out.String()
-	if strings.Contains(text, "fnl://claim") || strings.Contains(text, "Claim URL (single use") {
-		t.Fatalf("init printed a claim URL:\n%s", text)
-	}
-	if !strings.Contains(text, "fnl claim code") {
-		t.Fatalf("init does not point at the manual claim command:\n%s", text)
 	}
 }
 

@@ -5,7 +5,8 @@
 - [x] `scripts/smoke.sh` completes against clean temporary directories.
 - [x] `make dist` builds static `fnd`, `fn`, and `fnl` for linux/amd64 and
       linux/arm64 into stable `dist/friendsnet-linux-<arch>/` directories and
-      `dist/friendsnet-linux-<arch>.tar.gz` tarballs, and writes `SHA256SUMS`.
+      `dist/friendsnet-linux-<arch>.tar.gz` tarballs containing `install.sh` and
+      the systemd unit templates, and writes `SHA256SUMS`.
 - [x] Each artifact reports the expected version with `<binary> version`.
 - [x] API version is documented in `docs/shared/api.md` and the call pages, and
       advertised by the provider.
@@ -18,7 +19,8 @@
 - [x] One lighthouse instance serves two networks for one provider: both bindings
       provision, each gets distinct transfer/UDP ports, and each cache serves only
       its own state (`go test ./internal/integration`).
-- [x] `fnl init` prints no claim URL; the operator mints one with
+- [x] The first `fnl serve` initializes state from a hand-written `config.json`
+      and prints no claim URL; the operator mints one with
       `fnl claim code [--ttl]`. `fnl revoke` targets one binding and never mints
       a replacement URL.
 - [x] A legacy single-binding lighthouse state and provider registration migrate
@@ -26,13 +28,15 @@
       database backup.
 - [x] Documentation examples parse (`go test ./docs`).
 - [x] `scripts/smoke.sh` exercises the provider, lighthouse, invite, join, sync,
-      and exposure CLI paths against temporary directories and passes
-      `--yes --no-service`; it leaves `$HOME/.config/systemd/user` untouched.
-- [x] The user-service path is signed off on a real session: `fnd init` and
-      `fnl init` install and start units, survive a logout/login with linger
-      enabled, and `fnd`/`fnl` report healthy.
-- [x] `SYSTEM_WIDE=1 deploy/install.sh` remains the documented opt-in for the
-      legacy root-owned provider/lighthouse units and `/var/lib/friendsnet`.
+      and exposure CLI paths against temporary directories; it writes
+      `config.json` directly and leaves `$HOME/.config/systemd/user` untouched.
+- [x] The release bundle installer is signed off on a real session: it installs
+      the selected `fnd`/`fnl` user units with absolute paths, enables linger,
+      leaves units stopped until initialized, and `fnd`/`fnl` report healthy once
+      started.
+- [x] The bundle installer rejects `fnd`/`fnl` when invoked as root, installs
+      only `fn` system units in the root phase, and provides no system-wide
+      provider or lighthouse deployment.
 - [x] A real-Nebula multi-container test enrolls two devices, creates TUN
       interfaces, and pings them over IPv4 and IPv6, including across a
       provider outage (`make test-e2e-nebula`).
@@ -63,8 +67,8 @@
 ## Known limitations
 
 - Linux only; macOS, Windows, and mobile agents are out of scope for v1.
-- The provider and lighthouse default to unprivileged XDG user services; root
-  deployments must opt in with `SYSTEM_WIDE=1 deploy/install.sh`.
+- The provider and lighthouse are always unprivileged XDG user services; there
+  is no system-wide provider or lighthouse deployment.
 - No global directory, account system, or provider-to-provider API.
 - No subnet routers, exit nodes, or automated data-plane relays.
 - Automatic CA rotation is not performed; rotation is a staged manual action.

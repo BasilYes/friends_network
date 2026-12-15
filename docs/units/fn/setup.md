@@ -5,26 +5,30 @@ and signals Nebula units. It targets Linux with systemd.
 
 ## Install
 
-```bash
-sudo install -m 0755 fn /usr/local/bin/fn
-```
-
-`deploy/install.sh` installs `fn` along with the two system units by default:
+The release bundle is self-contained. Extract it and select `fn`:
 
 ```bash
-sudo deploy/install.sh
+tar xzf friendsnet-linux-amd64.tar.gz
+cd friendsnet-linux-amd64
+./install.sh fn
 ```
 
-or with a release tree:
+An ordinary user does not need to start the whole command with `sudo`: the
+installer installs any selected `fnd`/`fnl` components as that user, then
+re-invokes only the `fn` phase through `sudo`. Running the installer as root
+accepts only `fn` and rejects `fnd`/`fnl`. On a terminal with no arguments it
+shows a component picker; positional names or `--components` work
+non-interactively.
 
-```bash
-sudo SRC=dist/friendsnet-linux-amd64 deploy/install.sh
-```
+The root `fn` phase detects `nebula` through `NEBULA_BIN`, `--nebula-bin`, or
+`command -v nebula`, falling back to `/usr/bin/nebula`. It warns when the
+executable is missing but still completes the install using that fallback path.
 
-It places `friendsnet-agent.service` and `friendsnet-nebula@.service` in
-`/etc/systemd/system`, then reloads systemd. The provider and lighthouse are not
-installed by this path; they are unprivileged user services created by their own
-`init` commands.
+It installs `fn` into `/usr/local/bin` (unless `PREFIX` is set), renders
+`friendsnet-agent.service` and `friendsnet-nebula@.service` into
+`/etc/systemd/system` with the detected Nebula path (unless `UNITDIR` is set),
+reloads systemd, and enables `friendsnet-agent.service` **without starting it**.
+The units are enabled but remain stopped until you join a device and start them.
 
 ## Join a device
 
@@ -55,12 +59,15 @@ contacted directly.
 
 ## Run at boot
 
+The installer already enabled `friendsnet-agent.service`. Start it after
+joining, and enable each membership's Nebula instance separately:
+
 ```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now friendsnet-agent
+sudo systemctl start friendsnet-agent
 sudo systemctl enable --now friendsnet-nebula@<provider>-<network>
 ```
 
+If you installed the units by hand, run `sudo systemctl daemon-reload` first.
 `friendsnet-agent` runs `fn daemon --dir /var/lib/friendsnet/agent --interval 60`
 and reconciles on a loop. Each membership's Nebula unit is supervised by systemd
 and is enabled separately. If a provider is offline, existing tunnels keep
@@ -112,6 +119,12 @@ keep running.
 
 ## Upgrade
 
-Stop `friendsnet-agent`, replace `/usr/local/bin/fn`, and start it again. Member
-units and state stay in place. Membership configurations are re-rendered from the
-last known state on the next pass.
+Re-run the bundle installer with `fn` selected, then restart the agent:
+
+```bash
+./install.sh fn
+sudo systemctl restart friendsnet-agent
+```
+
+Member units and state stay in place. Membership configurations are re-rendered
+from the last known state on the next pass.

@@ -1,7 +1,7 @@
 #!/bin/sh
-# Container entrypoint: initialize the lighthouse once on an empty state volume,
-# log how to mint a claim URL manually, then serve. Any explicit arguments are
-# handed to exec unchanged.
+# Container entrypoint: render config.json from the environment when it is
+# missing, then exec `fnl serve`, which creates state.json on first run. Any
+# explicit arguments are handed to exec unchanged.
 set -eu
 
 if [ "$#" -gt 0 ]; then
@@ -28,37 +28,53 @@ if [ -n "${FNL_UDP_PORT:-}" ]; then
 	udp_end=$FNL_UDP_PORT
 fi
 
-if [ ! -f "$dir/state.json" ]; then
+json_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+if [ ! -f "$dir/config.json" ]; then
 	if [ "$auto_init" = "0" ]; then
 		cat >&2 <<EOF
-fnl: $dir is not initialized and FNL_AUTO_INIT=0.
-Initialize the volume explicitly, then restart the container:
-  docker compose run --rm lighthouse fnl init --dir $dir --name $name \\
-    --public-host <public-host> --claim-port $claim_port \\
-    --transfer-start $transfer_start --transfer-end $transfer_end \\
-    --udp-port-start $udp_start --udp-port-end $udp_end \\
-    --yes --no-service
+fnl: $dir/config.json is missing and FNL_AUTO_INIT=0.
+Provide config.json in the state volume, for example:
+  {"public_host": "<public-host>"}
+Write it to $dir/config.json (mode 0600) with at least public_host, then
+restart the container. There is no init command; the first \`fnl serve\` creates
+state.json from the config.
 EOF
 		exit 1
 	fi
 	if [ -z "$public_host" ]; then
 		cat >&2 <<'EOF'
-fnl: the state volume is empty and FNL_PUBLIC_HOST is not set.
+fnl: the state volume has no config.json and FNL_PUBLIC_HOST is not set.
 Set FNL_PUBLIC_HOST to the hostname or IP providers and devices use to reach
-this lighthouse, then start the container again.
+this lighthouse, or provide config.json, then start the container again.
 EOF
 		exit 1
 	fi
-	# --yes --no-service keeps the container path deterministic even when it is
-	# attached to a TTY: no prompts, no systemd user service.
-	fnl init --dir "$dir" --name "$name" --public-host "$public_host" \
-		--claim-addr "0.0.0.0:$claim_port" --claim-port "$claim_port" \
-		--transfer-start "$transfer_start" --transfer-end "$transfer_end" \
-		--udp-port-start "$udp_start" --udp-port-end "$udp_end" --yes --no-service
+	mkdir -p "$dir"
+	name_json=$(json_escape "$name")
+	host_json=$(json_escape "$public_host")
+	tmp="$dir/.config.json.tmp.$$"
+	cat > "$tmp" <<EOF
+{
+  "name": "$name_json",
+  "public_host": "$host_json",
+  "claim_addr": "0.0.0.0:$claim_port",
+  "admin_addr": "127.0.0.1:9444",
+  "claim_port": $claim_port,
+  "transfer_port_start": $transfer_start,
+  "transfer_port_end": $transfer_end,
+  "udp_port_start": $udp_start,
+  "udp_port_end": $udp_end
+}
+EOF
+	chmod 0600 "$tmp"
+	mv "$tmp" "$dir/config.json"
 fi
 
-# Initialization never mints a claim URL. Tell the operator how to request one
-# without requiring shell access to the image.
+# State initialization never mints a claim URL. Tell the operator how to request
+# one without requiring shell access to the image.
 cat <<'EOF'
 No claim URL generated. To invite a provider, run:
   docker compose exec lighthouse fnl claim code

@@ -1,23 +1,24 @@
 [Unit]
-Description=friendsnet Nebula membership %i
+Description=friendsnet device agent (fn)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/nebula -config /var/lib/friendsnet/agent/memberships/%i/config.yml
-ExecReload=/bin/kill -HUP $MAINPID
+ExecStart=@BINARY@ daemon --dir @DATA_DIR@ --interval 60
 Restart=on-failure
-RestartSec=3
+RestartSec=5
+StateDirectory=friendsnet/agent
+UMask=0077
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=true
-ReadWritePaths=/var/lib/friendsnet/agent/memberships/%i
+ReadWritePaths=@DATA_DIR@
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-DeviceAllow=/dev/net/tun rw
+LockPersonality=true
 
 [Install]
 WantedBy=multi-user.target

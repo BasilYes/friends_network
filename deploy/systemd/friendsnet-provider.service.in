@@ -1,0 +1,14 @@
+[Unit]
+Description=friendsnet provider (fnd)
+
+[Service]
+Type=simple
+ExecStart=@BINARY@ serve --dir @DATA_DIR@
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

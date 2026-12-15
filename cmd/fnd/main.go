@@ -16,13 +16,8 @@ import (
 	"github.com/basilyes/friends_network/internal/localpath"
 	"github.com/basilyes/friends_network/internal/prompt"
 	"github.com/basilyes/friends_network/internal/provider"
-	"github.com/basilyes/friends_network/internal/userservice"
 	"github.com/basilyes/friends_network/internal/version"
 )
-
-// newInstaller is replaceable in tests so CLI initialization never reaches the
-// real systemd user manager.
-var newInstaller = userservice.NewInstaller
 
 // isTerminal is replaceable in tests so the interactive prompt flow can be
 // exercised without a real pseudo-terminal.
@@ -86,7 +81,7 @@ func usage() {
 Usage:
   fnd version
   fnd init [--dir DIR] [--name NAME] [--password PASSWORD]
-           [--admin-addr ADDR] [--yes] [--service|--no-service]
+           [--admin-addr ADDR] [--yes]
   fnd serve [--dir DIR]
   fnd network create --name NAME [--groups a,b]
   fnd network ls
@@ -114,8 +109,8 @@ Usage:
 
 The provider directory defaults to $FND_DIR or
 $XDG_DATA_HOME/friendsnet/provider (normally ~/.local/share/friendsnet/provider).
-On a terminal, "fnd init" prompts for the setup values and installs a systemd
-user service; --yes disables prompting and --no-service skips the service.`)
+On a terminal, "fnd init" prompts for the setup values; --yes disables
+prompting. Install the systemd user unit with the release bundle installer.`)
 }
 
 func open(dir string) (*provider.Service, error) {
@@ -127,8 +122,7 @@ func cmdInit(args []string) error {
 }
 
 // runInit is the testable initialization flow. It never prompts when the
-// streams are not terminals or --yes is set, and it never touches the user
-// manager when --no-service is set.
+// streams are not terminals or --yes is set, and it never manages systemd.
 func runInit(args []string, in io.Reader, out, errOut io.Writer) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(errOut)
@@ -138,17 +132,11 @@ func runInit(args []string, in io.Reader, out, errOut io.Writer) error {
 	password := fs.String("password", "", "admin password (generated when empty)")
 	admin := fs.String("admin-addr", "127.0.0.1:8444", "loopback admin address")
 	yes := fs.Bool("yes", false, "use flags and defaults without prompting")
-	service := fs.Bool("service", false, "install and start a systemd user service")
-	noService := fs.Bool("no-service", false, "do not install a systemd user service")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *service && *noService {
-		return fmt.Errorf("--service and --no-service are mutually exclusive")
-	}
 
 	interactive := !*yes && isTerminal(in, out)
-	installService := *service
 
 	absDir, err := filepath.Abs(*dir)
 	if err != nil {
@@ -168,8 +156,7 @@ func runInit(args []string, in io.Reader, out, errOut io.Writer) error {
 			return err
 		}
 		if existing = provider.Exists(absDir); existing {
-			// An existing provider keeps its identity; only the service
-			// question remains.
+			// An existing provider keeps its identity.
 			fmt.Fprintf(out, "Provider already initialized at %s; keeping its identity.\n", absDir)
 		}
 		if !existing {
@@ -191,27 +178,13 @@ func runInit(args []string, in io.Reader, out, errOut io.Writer) error {
 				}
 			}
 		}
-		if !*service && !*noService {
-			if installService, err = p.Confirm("Install and start a systemd user service", true); err != nil {
-				return err
-			}
-		}
 	}
 
 	ctx := context.Background()
 
-	if installService {
-		if err := userservice.CheckCollision((userservice.Spec{Kind: userservice.Provider}).UnitName(), absDir); err != nil {
-			return err
-		}
-	}
-
 	if existing {
 		if !interactive {
 			fmt.Fprintf(out, "Provider already initialized at %s; keeping its identity.\n", absDir)
-		}
-		if err := maybeInstallProviderService(ctx, absDir, installService, out); err != nil {
-			return err
 		}
 		svc, err := open(absDir)
 		if err != nil {
@@ -235,9 +208,6 @@ func runInit(args []string, in io.Reader, out, errOut io.Writer) error {
 		fmt.Fprintf(out, "TOTP secret (base32):        %s\n", res.TOTPSecret)
 		fmt.Fprintln(out, "Store these credentials now; the password is not shown again.")
 	}
-	if err := maybeInstallProviderService(ctx, absDir, installService, out); err != nil {
-		return err
-	}
 	printProviderNextSteps(out, res.ControlPlaneFingerprint)
 	return nil
 }
@@ -249,64 +219,13 @@ func nonEmpty(value string) error {
 	return nil
 }
 
-func maybeInstallProviderService(ctx context.Context, dir string, enabled bool, out io.Writer) error {
-	if !enabled {
-		return nil
-	}
-	installer, err := newInstaller()
-	if err != nil {
-		fmt.Fprintf(out, "Systemd user service not installed: %v\n", err)
-		fmt.Fprintf(out, "Start the provider manually with: fnd serve --dir %s\n", dir)
-		return nil
-	}
-	binary, err := executablePath()
-	if err != nil {
-		return err
-	}
-	spec := userservice.Spec{Kind: userservice.Provider, Binary: binary, Dir: dir}
-	content, err := userservice.Render(spec)
-	if err != nil {
-		return err
-	}
-	res, err := installer.Install(ctx, spec.UnitName(), content)
-	if err != nil {
-		return err
-	}
-	if res.Started {
-		fmt.Fprintf(out, "Installed systemd user service %s and started it.\n", spec.UnitName())
-		if res.Warning != nil {
-			user := installer.User
-			if user == "" {
-				user = "$USER"
-			}
-			fmt.Fprintf(out, "Warning: %v\n", res.Warning)
-			fmt.Fprintf(out, "To start the service after a reboot, run: loginctl enable-linger %s\n", user)
-		}
-		return nil
-	}
-	fmt.Fprintf(out, "Wrote %s, but the systemd user manager was unavailable: %v\n", res.UnitPath, res.Warning)
-	fmt.Fprintln(out, "Start it manually with:")
-	for _, cmd := range res.Manual {
-		fmt.Fprintln(out, "  "+cmd)
-	}
-	return nil
-}
-
-func executablePath() (string, error) {
-	p, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("locate the running binary: %w", err)
-	}
-	return filepath.Abs(p)
-}
-
 func printProviderNextSteps(out io.Writer, fingerprint string) {
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Next steps:")
 	fmt.Fprintln(out, "  1. Create a network:  fnd network create --name family")
 	fmt.Fprintln(out, "  2. Create an invite:  fnd invite create --network family")
 	fmt.Fprintf(out, "  3. On a device:       fn join <invite-url> --expected-cp %s --expected-ca <ca-fingerprint>\n", fingerprint)
-	fmt.Fprintln(out, "  4. Enable the agent:  sudo systemctl enable --now friendsnet-agent")
+	fmt.Fprintln(out, "  4. Start the agent:   sudo systemctl start friendsnet-agent")
 }
 
 func cmdServe(args []string) error {

@@ -12,11 +12,12 @@ cd "$(dirname "$0")/.."
 IMAGE=${FNL_IMAGE:-friendsnet/fnl:smoke-test}
 CT=fnl-smoke-$$
 VOL=fnl-smoke-$$
+VOL_CFG=fnl-smoke-cfg-$$
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/fnl-smoke.XXXXXX")
 
 cleanup() {
-	docker rm -f "$CT" "${CT}-collision" >/dev/null 2>&1 || true
-	docker volume rm "$VOL" >/dev/null 2>&1 || true
+	docker rm -f "$CT" "${CT}-collision" "${CT}-existing" >/dev/null 2>&1 || true
+	docker volume rm "$VOL" "$VOL_CFG" >/dev/null 2>&1 || true
 	chmod -R u+w "$ROOT" >/dev/null 2>&1 || true
 	rm -rf "$ROOT"
 }
@@ -26,8 +27,9 @@ fail() { echo "smoke: $*" >&2; exit 1; }
 step() { echo "smoke: $*"; }
 
 wait_health() {
+	c=${1:-$CT}
 	for _ in $(seq 1 100); do
-		if docker exec "$CT" fnl health >/dev/null 2>&1; then
+		if docker exec "$c" fnl health >/dev/null 2>&1; then
 			return 0
 		fi
 		sleep 0.1
@@ -71,7 +73,10 @@ if docker run --rm -e FNL_AUTO_INIT=0 -e FNL_PUBLIC_HOST=127.0.0.1 \
 	fail "container initialized with FNL_AUTO_INIT=0"
 fi
 grep -q 'FNL_AUTO_INIT=0' "$ROOT/noauto.err" || fail "auto-init refusal is not actionable"
-grep -q 'fnl init' "$ROOT/noauto.err" || fail "auto-init refusal does not print the explicit command"
+grep -q 'config.json' "$ROOT/noauto.err" || fail "auto-init refusal does not explain config.json"
+if grep -Eq 'fnl[[:space:]]+init' "$ROOT/noauto.err"; then
+	fail "auto-init refusal still references the removed init command"
+fi
 
 step "non-writable bind mount is rejected"
 mkdir -p "$ROOT/readonly-state"
@@ -82,6 +87,24 @@ if docker run --rm -e FNL_PUBLIC_HOST=127.0.0.1 \
 fi
 grep -qi 'permission denied' "$ROOT/bind.err" ||
 	fail "bind-mount failure is not a permission error: $(cat "$ROOT/bind.err")"
+
+step "existing config without state is preserved and initialized"
+docker volume create "$VOL_CFG" >/dev/null
+docker run --rm -i --entrypoint sh -v "$VOL_CFG:/var/lib/friendsnet/lighthouse" "$IMAGE" -c \
+	'cat > /var/lib/friendsnet/lighthouse/config.json && chmod 0600 /var/lib/friendsnet/lighthouse/config.json' <<'JSON'
+{"name": "existing", "public_host": "127.0.0.1"}
+JSON
+CFG_HASH=$(docker run --rm --entrypoint sh -v "$VOL_CFG:/var/lib/friendsnet/lighthouse" "$IMAGE" -c \
+	'sha256sum /var/lib/friendsnet/lighthouse/config.json' | awk '{print $1}')
+docker run -d --name "${CT}-existing" -v "$VOL_CFG:/var/lib/friendsnet/lighthouse" "$IMAGE" >/dev/null
+wait_health "${CT}-existing" || { docker logs "${CT}-existing" >&2 || true; fail "existing config never became healthy"; }
+CFG_HASH_AFTER=$(docker exec "${CT}-existing" sha256sum /var/lib/friendsnet/lighthouse/config.json | awk '{print $1}')
+[ "$CFG_HASH" = "$CFG_HASH_AFTER" ] || fail "existing config.json was overwritten"
+docker exec "${CT}-existing" test -f /var/lib/friendsnet/lighthouse/state.json ||
+	fail "first serve did not create state.json from existing config"
+EXISTING_INSTANCE=$(docker exec "${CT}-existing" sh -c 'cat /var/lib/friendsnet/lighthouse/state.json' | python3 -c 'import json,sys; print(json.load(sys.stdin)["instance_id"])')
+[ -n "$EXISTING_INSTANCE" ] || fail "existing config did not initialize an instance identity"
+docker rm -f "${CT}-existing" >/dev/null
 
 step "starting on an empty volume"
 # The refusal runs above exit before writing state, so $VOL is still empty.

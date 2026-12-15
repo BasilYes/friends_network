@@ -26,12 +26,12 @@ func freePort(t *testing.T) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
-func initInstance(t *testing.T) (string, *InitResult) {
+func initInstance(t *testing.T) (string, *testInitResult) {
 	t.Helper()
 	dir := t.TempDir()
 	p := freePort(t)
 	tp := freePort(t)
-	res, err := Init(InitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
+	res, err := initTestState(testInitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
 		ClaimAddr: fmt.Sprintf("127.0.0.1:%d", p), AdminAddr: fmt.Sprintf("127.0.0.1:%d", freePort(t)),
 		TransferPortStart: tp, TransferPortEnd: tp, UDPPortStart: 4242, UDPPortEnd: 4242,
 		Now: time.Now()})
@@ -95,8 +95,19 @@ func TestInitStoresPrivateFilesWithoutClaimCode(t *testing.T) {
 	if cfg.UDPPortStart != 4242 || cfg.UDPPortEnd != 4242 {
 		t.Fatalf("udp range: %d-%d", cfg.UDPPortStart, cfg.UDPPortEnd)
 	}
-	if _, err := Init(InitOptions{Dir: dir, PublicHost: "127.0.0.1"}); err == nil {
-		t.Fatal("reinitialized an existing instance")
+	before, err := os.ReadFile(paths.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenOrInitialize(dir); err != nil {
+		t.Fatalf("repeat serve failed: %v", err)
+	}
+	after, err := os.ReadFile(paths.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("repeat serve rewrote existing state")
 	}
 }
 

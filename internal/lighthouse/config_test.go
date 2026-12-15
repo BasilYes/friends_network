@@ -18,7 +18,7 @@ func TestAdminAddrDefaultsToLoopback(t *testing.T) {
 
 	// Init without an explicit admin address applies the same default.
 	dir := t.TempDir()
-	if _, err := Init(InitOptions{Dir: dir, PublicHost: "lh.example", Now: time.Now()}); err != nil {
+	if _, err := initTestState(testInitOptions{Dir: dir, PublicHost: "lh.example", Now: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	inst, err := Open(dir)
@@ -85,7 +85,7 @@ func TestUDPPortRangeDefaultsMigrationAndValidation(t *testing.T) {
 
 func TestInitUDPRangeOptions(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := Init(InitOptions{Dir: dir, PublicHost: "lh.example", UDPPortStart: 6100, UDPPortEnd: 6110, Now: time.Now()}); err != nil {
+	if _, err := initTestState(testInitOptions{Dir: dir, PublicHost: "lh.example", UDPPortStart: 6100, UDPPortEnd: 6110, Now: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := LoadConfig(Layout(dir).ConfigPath)
@@ -97,7 +97,7 @@ func TestInitUDPRangeOptions(t *testing.T) {
 	}
 
 	legacyDir := t.TempDir()
-	if _, err := Init(InitOptions{Dir: legacyDir, PublicHost: "lh.example", UDPPort: 4242, Now: time.Now()}); err != nil {
+	if _, err := initTestState(testInitOptions{Dir: legacyDir, PublicHost: "lh.example", UDPPort: 4242, Now: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	legacyCfg, err := LoadConfig(Layout(legacyDir).ConfigPath)

@@ -8,14 +8,21 @@ directory per binding.
 
 | Path | Mode | Contents |
 | --- | --- | --- |
-| `config.json` | `0600` | Instance configuration (see [setup.md](setup.md#configuration)). |
-| `state.json` | `0600` | Instance identity, TLS material, claim code hash, bindings, and each binding's cache. Contains private keys; treat it as a secret. |
+| `config.json` | `0600` | Hand-written instance configuration (see [setup.md](setup.md#configuration)). |
+| `state.json` | `0600` | Instance identity, TLS material, claim code hash, bindings, and each binding's cache. Created atomically by the first `fnl serve`; contains private keys, so treat it as a secret. |
 | `nebula/<binding>/config.yml` | `0600` | Rendered Nebula configuration for that binding. |
 | `nebula/<binding>/ca.crt` | `0600` | Trust bundle supplied by the provider. |
 | `nebula/<binding>/host.crt` | `0600` | The lighthouse's certificate in that network. |
 | `nebula/<binding>/host.key` | `0600` | The instance Nebula private key copied for that process. |
 | `nebula/<binding>/blocklist.txt` | `0600` | Revoked certificate fingerprints. |
 | `data/` | `0700` | Instance data directory reserved for runtime files. |
+
+`config.json` is supplied by the operator. When `state.json` is missing, the
+first `fnl serve` generates the identity keypair, Nebula keypair, and
+self-signed claim TLS certificate and creates only `state.json` atomically. It
+never creates a claim code or overwrites `config.json`. Other commands never
+create state; they report that the instance is not initialized and must be
+started with `fnl serve`.
 
 `state.json` and configuration files are written atomically. A staged
 `.stage-*` directory may exist briefly during provisioning.
@@ -88,12 +95,14 @@ available.
 
 ## Concurrency
 
-Exactly one `fnl serve` process owns a directory: it binds the configured ports
-and writes `state.json`. A second process on the same directory conflicts on the
-ports and on state writes. Administrative commands (`status`, `health`,
-`claim ls|accept|reject`, `revoke`) talk to that process over the loopback admin
-endpoint instead of opening the state themselves. Only `fnl init` and `fnl serve`
-work with the directory directly.
+Exactly one `fnl serve` process owns a directory: it binds the configured ports,
+creates missing `state.json`, and writes state updates. A second process on the
+same directory conflicts on the ports and on state writes. Administrative
+commands (`health`, `claim ls|accept|reject`, `revoke`) talk to that process over
+the loopback admin endpoint instead of opening the state themselves. `fnl serve`
+is the only command that creates state; `fnl status` falls back to reading
+existing on-disk state when the admin endpoint is unreachable and never writes
+state.
 
 ## Backup
 

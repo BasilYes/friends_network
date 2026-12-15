@@ -1,10 +1,11 @@
 # Lighthouse container
 
 The release bundle runs the public lighthouse as one container. It embeds `fnl`
-and the pinned official Nebula binary, initializes itself once on an empty state
-volume, logs how to mint a claim URL manually, and then serves. One container can
-host several providers and networks. No source build, Docker socket, host
-networking, or TUN device is required.
+and the pinned official Nebula binary. On an empty state volume it renders
+`config.json` from the `FNL_*` environment, then `fnl serve` creates `state.json`
+once, logs how to mint a claim URL manually, and serves. One container can host
+several providers and networks. No source build, Docker socket, host networking,
+or TUN device is required.
 
 The bundle is produced per architecture by `make dist-lighthouse` and contains:
 
@@ -44,13 +45,15 @@ docker run --rm --entrypoint id     <image>
 | `FNL_UDP_PORT_START` / `FNL_UDP_PORT_END` | `6000` / `6100` | Nebula UDP range, one port per binding. |
 | `FNL_TRANSFER_PORT` | — | Deprecated single-port alias. |
 | `FNL_UDP_PORT` | — | Deprecated single-port alias. |
-| `FNL_AUTO_INIT` | `1` | Set to `0` to refuse first-run initialization. |
+| `FNL_AUTO_INIT` | `1` | Set to `0` to refuse rendering a missing `config.json`; an existing config is still served. |
 | `FNL_CONTAINER_NAME` | `friendsnet-lighthouse` | Compose container name. |
 | `FNL_DIR` | `/var/lib/friendsnet/lighthouse` | State directory inside the container. |
 
-The entrypoint initializes only when `state.json` is absent. An initialized
-volume is never re-initialized, even after `docker compose up -d` recreates the
-container.
+The entrypoint renders `config.json` from the `FNL_*` variables only when
+`config.json` is missing; an existing config is never overwritten and
+`fnl serve` initializes state from it when `state.json` is absent. An
+initialized state volume is never re-initialized, even after
+`docker compose up -d` recreates the container.
 
 ## First run
 
@@ -64,9 +67,10 @@ docker compose exec lighthouse fnl claim code
 docker compose exec lighthouse fnl health
 ```
 
-Initialization never mints a claim code. The startup log names the command, which
-prints a single-use URL and expiry. Treat the URL as a secret. Initialization
-also prints the instance ID and claim TLS pin.
+State initialization never mints a claim code. The startup log names the command,
+which prints a single-use URL and expiry. Treat the URL as a secret. First serve
+also creates the instance identity, Nebula keypair, and self-signed claim TLS
+certificate in `state.json`.
 
 Once claimed, the provider publishes the network configuration and the
 lighthouse starts that binding's Nebula child process. Provider, invite, and
@@ -74,27 +78,24 @@ device steps are in [setup.md](setup.md),
 [../../user/getting-started.md](../../user/getting-started.md), and
 [../../user/join-a-device.md](../../user/join-a-device.md).
 
-## Explicit initialization
+## Explicit configuration
 
-Set `FNL_AUTO_INIT=0` when automatic initialization could target an unintended
-volume. The entrypoint then exits with instructions instead of serving an empty
-instance:
+Set `FNL_AUTO_INIT=0` when automatic config rendering could target an unintended
+volume. The entrypoint then exits with instructions instead of rendering a
+config or serving an empty instance. Provide `config.json` in the state volume
+first; `fnl serve` creates `state.json` on the next start:
 
 ```bash
-docker compose run --rm lighthouse fnl init \
-  --dir /var/lib/friendsnet/lighthouse \
-  --name "$FNL_NAME" --public-host "$FNL_PUBLIC_HOST" \
-  --claim-addr "0.0.0.0:$FNL_CLAIM_PORT" --claim-port "$FNL_CLAIM_PORT" \
-  --transfer-start "${FNL_TRANSFER_PORT_START:-20000}" \
-  --transfer-end "${FNL_TRANSFER_PORT_END:-20100}" \
-  --udp-port-start "${FNL_UDP_PORT_START:-6000}" \
-  --udp-port-end "${FNL_UDP_PORT_END:-6100}" --yes --no-service
+docker compose run --rm --no-deps --entrypoint sh lighthouse -c \
+  'cat > /var/lib/friendsnet/lighthouse/config.json && chmod 0600 /var/lib/friendsnet/lighthouse/config.json' <<'JSON'
+{"public_host": "lh1.example.net"}
+JSON
 docker compose up -d
 ```
 
-`fnl init` refuses a directory that already has `state.json`. `--yes
---no-service` keeps the explicit init deterministic inside the container: no
-prompts and no systemd user service.
+An existing `config.json` is always preserved, including when `FNL_AUTO_INIT=1`;
+missing `config.json` with `FNL_AUTO_INIT=0` refuses to start. State creation is
+performed by `fnl serve` in all cases; there is no separate init command.
 
 ## Claim code and approval
 

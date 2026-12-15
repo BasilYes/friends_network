@@ -20,17 +20,19 @@ exit `1`; success exits `0`.
 
 ```bash
 fnd init [--dir DIR] [--name NAME] [--password PASSWORD] \
-  [--admin-addr ADDR] [--yes] [--service|--no-service]
+  [--admin-addr ADDR] [--yes]
 ```
 
 Creates `master.key`, `config.json`, the control-plane identity, the admin
-password hash, and the TOTP secret, then optionally writes and starts a systemd
-user unit. Defaults: name `friendsnet`, admin address `127.0.0.1:8444`, a
-generated password. It prints the provider ID, control-plane fingerprint, one-time
-admin password, one-time TOTP secret, and next steps. Re-running it against an
-existing directory keeps the identity and only offers the service step; it
-cannot reprint credentials. `--service` and `--no-service` are mutually
-exclusive. A provider directory defaults to the XDG path above.
+password hash, and the TOTP secret. Defaults: name `friendsnet`, admin address
+`127.0.0.1:8444`, a generated password. It prints the provider ID,
+control-plane fingerprint, one-time admin password, one-time TOTP secret, and
+next steps including the device `fn join` command and the agent service start
+command. It never installs, enables, or runs the agent, and it does not touch
+systemd; the release bundle installer owns the provider's systemd user unit.
+Re-running it against an existing directory keeps the identity and prints the
+same next steps; it cannot reprint credentials. A provider directory defaults to
+the XDG path above.
 
 ## `fnd serve`
 

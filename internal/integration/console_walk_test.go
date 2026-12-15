@@ -28,15 +28,16 @@ func addAutoAcceptLighthouse(t *testing.T, s *stack) string {
 	transferPort := freePortBlock(t, 4)
 	ladminPort := freePort(t)
 	ldir := t.TempDir()
-	if _, err := lighthouse.Init(lighthouse.InitOptions{
-		Dir: ldir, Name: fmt.Sprintf("lh%d", len(s.lights)+1), PublicHost: "127.0.0.1", ClaimPort: claimPort,
-		ClaimAddr:         fmt.Sprintf("127.0.0.1:%d", claimPort),
-		AdminAddr:         fmt.Sprintf("127.0.0.1:%d", ladminPort),
-		TransferPortStart: transferPort, TransferPortEnd: transferPort + 3, UDPPortStart: 4246, UDPPortEnd: 4249,
-	}); err != nil {
+	cfg := lighthouse.DefaultConfig(fmt.Sprintf("lh%d", len(s.lights)+1), "127.0.0.1")
+	cfg.ClaimPort = claimPort
+	cfg.ClaimAddr = fmt.Sprintf("127.0.0.1:%d", claimPort)
+	cfg.AdminAddr = fmt.Sprintf("127.0.0.1:%d", ladminPort)
+	cfg.TransferPortStart, cfg.TransferPortEnd = transferPort, transferPort+3
+	cfg.UDPPortStart, cfg.UDPPortEnd = 4246, 4249
+	if err := cfg.Save(lighthouse.Layout(ldir).ConfigPath); err != nil {
 		t.Fatal(err)
 	}
-	inst, err := lighthouse.Open(ldir)
+	inst, err := lighthouse.OpenOrInitialize(ldir)
 	if err != nil {
 		t.Fatal(err)
 	}

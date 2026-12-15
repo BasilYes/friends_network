@@ -4,48 +4,19 @@ Owner: fnl
 Callers: operator
 Processes: processes/claim.md, processes/revocation.md
 
-`fnl` is the lighthouse binary. Its CLI initializes an instance, runs the
-service, mints and resolves claims, and revokes bindings. Commands that inspect
-or change a running instance go through the loopback admin endpoint; `init` and
-`serve` act on the directory directly.
+`fnl` is the lighthouse binary. Its CLI runs the service, mints and resolves
+claims, and revokes bindings. Commands that inspect or change a running instance
+go through the loopback admin endpoint; `serve` works with the directory
+directly and initializes state on its first run.
 
 Every command accepts `--dir DIR`; the default is `$FNL_DIR` or
 `$XDG_DATA_HOME/friendsnet/lighthouse` (normally
-`~/.local/share/friendsnet/lighthouse`). On any error the command prints
-`fnl: <error>` to stderr and exits `1`. Success exits `0`.
+`~/.local/share/friendsnet/lighthouse`), so precedence is `--dir` > `$FNL_DIR`
+> XDG. On any error the command prints `fnl: <error>` to stderr and exits `1`.
+Success exits `0`.
 
-## `fnl init`
-
-Creates the instance identity, Nebula keypair, and self-signed claim TLS
-certificate. It never mints a claim code.
-
-```bash
-fnl init --public-host HOST [flags]
-fnl init --yes --no-service --name lh1 --public-host lh1.example.net \
-  --claim-port 9443 --transfer-start 20000 --transfer-end 20100 \
-  --udp-port-start 6000 --udp-port-end 6100
-```
-
-| Flag | Meaning |
-| --- | --- |
-| `--dir DIR` | State directory. |
-| `--name NAME` | Instance name; sanitized into the user unit name. Default `lighthouse`. |
-| `--public-host HOST` | Hostname or IP providers and devices use. Required. |
-| `--claim-addr ADDR` | Claim listener address; default `0.0.0.0:<claim-port>`. |
-| `--admin-addr ADDR` | Admin listener address; default `127.0.0.1:9444`. |
-| `--claim-port N` | Claim/tunnel TCP port; default `9443`. |
-| `--transfer-start N`, `--transfer-end N` | Transfer TCP range; default `20000-20100`. |
-| `--udp-port-start N`, `--udp-port-end N` | Per-binding Nebula UDP range; default `6000-6100`. Setting only one end collapses the range to that port. |
-| `--udp-port N` | Deprecated alias for a one-port UDP range; cannot be combined with the range flags. |
-| `--nebula-mode MODE` | `auto`, `child`, or `systemd`. A service install forces `child`. |
-| `--yes` | Never prompt. |
-| `--service` | Write and start a systemd user unit. |
-| `--no-service` | Do not write a unit or run systemd. |
-
-On a terminal it prompts for the name, public host, claim port, port ranges, and
-service install. A service install rejects any port below 1024, because a user
-unit cannot bind it. It prints the instance ID, TLS pin, UDP range, and the next
-steps (`fnl serve`, `fnl claim code`, and the provider's claim command).
+There is no initialization subcommand and no setup prompt. Configuration comes
+from a hand-written `config.json` in the directory.
 
 ## `fnl serve`
 
@@ -53,27 +24,43 @@ steps (`fnl serve`, `fnl claim code`, and the provider's claim command).
 fnl serve [--dir DIR] [--nebula-mode auto|child|systemd]
 ```
 
-Starts the claim/tunnel listener, the loopback admin listener, every binding's
-transfer listener, and every provisioned binding's Nebula supervision. It logs
-the instance ID, listener addresses, and existing bindings, then blocks until
-`SIGTERM` or interrupt. With no binding and no active claim code it logs the
-`fnl claim code` guidance.
+Loads `config.json` and starts the claim/tunnel listener, the loopback admin
+listener, every binding's transfer listener, and every provisioned binding's
+Nebula supervision. It logs the instance ID, listener addresses, and existing
+bindings, then blocks until `SIGTERM` or interrupt. With no binding and no
+active claim code it logs the `fnl claim code` guidance.
+
+On a directory with no `state.json`, `serve` atomically creates only `state.json`
+with the instance identity, Nebula keypair, and self-signed claim TLS
+certificate. It never creates a claim code or URL and never rewrites
+`config.json`. A subsequent `serve` reuses the existing state.
+
+When `config.json` is missing or invalid, `serve` exits with an actionable error
+that names the config path and shows a minimal example such as
+`{"public_host": "lh.example.net"}`. `ApplyDefaults` supplies the remaining
+values. No state is created in that case.
+
+Other local commands that encounter missing state report that the instance is
+not initialized and must be started with `fnl serve`; they never create keys or
+state.
 
 ## `fnl status`
 
 ```bash
-fnl status [--json]
+fnl status [--dir DIR] [--json]
 ```
 
 Prints instance identity, public host, UDP range, claim readiness and expiry,
 approval mode, every binding (provider, network, transfer address, UDP port,
 tunnel online, provisioning state), and pending claims. It reads the admin
-endpoint; when that is unreachable it falls back to the on-disk state.
+endpoint; when that is unreachable it falls back to reading existing on-disk
+state. Before the first `fnl serve`, it reports that the instance is not
+initialized and writes nothing.
 
 ## `fnl health`
 
 ```bash
-fnl health
+fnl health [--dir DIR]
 ```
 
 Calls the loopback admin `/status` endpoint with a five-second timeout and exits
@@ -101,7 +88,7 @@ These commands require a running `fnl serve`; they call the admin endpoint.
 ## `fnl revoke`
 
 ```bash
-fnl revoke [--id BINDING | --network NAME | --all]
+fnl revoke [--dir DIR] [--id BINDING | --network NAME | --all]
 ```
 
 Closes one binding by ID or network name, or every binding with `--all`. With a

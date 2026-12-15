@@ -6,6 +6,8 @@ section: net
 priority: optional
 maintainer: friendsnet
 description: Federated Nebula mesh provider, agent and lighthouse
+# Packages ship the binaries only. The bundled install.sh renders and installs
+# systemd units with host-specific paths; see docs/units/*/setup.md.
 contents:
   - src: dist/friendsnet-linux-${ARCH}/fnd
     dst: /usr/local/bin/fnd
@@ -13,13 +15,3 @@ contents:
     dst: /usr/local/bin/fn
   - src: dist/friendsnet-linux-${ARCH}/fnl
     dst: /usr/local/bin/fnl
-  - src: deploy/systemd/friendsnet-agent.service
-    dst: /etc/systemd/system/friendsnet-agent.service
-  - src: deploy/systemd/friendsnet-nebula@.service
-    dst: /etc/systemd/system/friendsnet-nebula@.service
-  - src: deploy/systemd/system-wide/friendsnet-provider.service
-    dst: /usr/share/friendsnet/systemd/system-wide/friendsnet-provider.service
-  - src: deploy/systemd/system-wide/friendsnet-lighthouse@.service
-    dst: /usr/share/friendsnet/systemd/system-wide/friendsnet-lighthouse@.service
-  - src: deploy/systemd/system-wide/friendsnet-lighthouse-nebula@.service
-    dst: /usr/share/friendsnet/systemd/system-wide/friendsnet-lighthouse-nebula@.service

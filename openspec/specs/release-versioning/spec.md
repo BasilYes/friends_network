@@ -99,3 +99,23 @@ number. The image SHALL continue to report the real release version.
 - **THEN** it produces `dist/friendsnet-lighthouse-linux-<arch>/` and
   `dist/friendsnet-lighthouse-linux-<arch>.tar.gz`, and the bundled
   `lighthouse.env.example` sets `FNL_IMAGE=friendsnet/fnl:latest`
+
+### Requirement: Self-contained binary release bundle
+
+Each `friendsnet-linux-<arch>` directory and tarball SHALL contain the `fnd`,
+`fn`, and `fnl` binaries, `install.sh`, and the systemd unit templates. The
+extracted installer SHALL locate its assets relative to itself and MUST NOT
+depend on a source checkout or the invoking working directory.
+
+#### Scenario: Bundle carries installer and units
+
+- **WHEN** `make dist` produces an architecture bundle
+- **THEN** the directory and tarball contain `fnd`, `fn`, `fnl`, `install.sh`,
+  and the systemd unit templates
+
+#### Scenario: Installer runs from extracted bundle
+
+- **WHEN** an operator extracts the bundle on a fresh host and runs its
+  `install.sh`
+- **THEN** the installer resolves binaries and unit templates from the extracted
+  bundle without requiring repository files

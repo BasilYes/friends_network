@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -111,17 +112,34 @@ func (t *activeTunnel) isClosed() bool {
 	}
 }
 
-// Open loads an initialized lighthouse instance and migrates a legacy
-// single-binding state into the binding model.
+// Open loads an initialized lighthouse instance for local commands and
+// migrates a legacy single-binding state into the binding model. It never
+// creates state or keys.
 func Open(dir string) (*Instance, error) {
+	return openInstance(dir, false)
+}
+
+// OpenOrInitialize is the serve path: it loads config.json, creates missing
+// state.json atomically on first run, and opens the instance. It never writes
+// config.json and never generates a claim code.
+func OpenOrInitialize(dir string) (*Instance, error) {
+	return openInstance(dir, true)
+}
+
+func openInstance(dir string, initialize bool) (*Instance, error) {
 	paths := Layout(dir)
 	cfg, err := LoadConfig(paths.ConfigPath)
 	if err != nil {
-		return nil, fmt.Errorf("load lighthouse config: %w", err)
+		return nil, err
 	}
-	state, err := LoadState(paths.StatePath)
+	var state *State
+	if initialize {
+		state, err = ensureState(paths, cfg)
+	} else {
+		state, err = loadExistingState(paths)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("load lighthouse state: %w", err)
+		return nil, err
 	}
 	mode := cfg.NebulaMode
 	if mode == "" {
@@ -139,6 +157,42 @@ func Open(dir string) (*Instance, error) {
 		b.ensureCache()
 	}
 	return i, nil
+}
+
+// ensureState loads existing state or atomically creates only state.json when
+// it is absent.
+func ensureState(paths Paths, cfg *Config) (*State, error) {
+	state, err := LoadState(paths.StatePath)
+	if err == nil {
+		return state, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("load lighthouse state %s: %w", paths.StatePath, err)
+	}
+	state, err = newState(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := saveStateNew(paths.StatePath, state); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return LoadState(paths.StatePath)
+		}
+		return nil, fmt.Errorf("save lighthouse state %s: %w", paths.StatePath, err)
+	}
+	return state, nil
+}
+
+// loadExistingState returns an actionable not-initialized error instead of
+// creating files for commands other than serve.
+func loadExistingState(paths Paths) (*State, error) {
+	state, err := LoadState(paths.StatePath)
+	if err == nil {
+		return state, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("lighthouse instance at %s is not initialized; start `fnl serve` to create state", paths.Dir)
+	}
+	return nil, fmt.Errorf("load lighthouse state %s: %w", paths.StatePath, err)
 }
 
 // migrateLegacyState converts the pre-binding Provider/Provisioned/Cache fields

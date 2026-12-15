@@ -19,7 +19,7 @@ make test-e2e-docker # multi-container provider/lighthouse/device topology
 make test-e2e-nebula # real Nebula TUNs; two devices ping over the overlay
 make vet
 scripts/smoke.sh    # end-to-end CLI test; builds its own binaries/ports
-make dist           # linux/{amd64,arm64} tarballs + SHA256SUMS under dist/ (cleans stale binary artifacts, keeps lighthouse ones)
+make dist           # linux/{amd64,arm64} bundles (binaries + install.sh + systemd templates) + SHA256SUMS under dist/ (cleans stale binary artifacts, keeps lighthouse ones)
 make dist-lighthouse  # offline lighthouse bundles under dist/ (cleans stale lighthouse artifacts, keeps binary ones)
 ```
 
@@ -42,14 +42,20 @@ make dist-lighthouse  # offline lighthouse bundles under dist/ (cleans stale lig
   `FN_DIR=./data/fn` / `/var/lib/friendsnet/agent`. `FND_DIR`, `FNL_DIR`, and
   `--dir` override. `FRIENDSNET_MASTER_KEY` can override the provider master key
   file.
-- Provider and lighthouse run as unprivileged systemd **user** services written
-  by `fnd init` / `fnl init`. The default `deploy/install.sh` installs binaries
-  and the privileged agent system units only; `SYSTEM_WIDE=1` opts into the
-  legacy `friendsnet` system user, `/var/lib/friendsnet`, and root
-  provider/lighthouse units under `deploy/systemd/system-wide/`.
+- Provider and lighthouse run as unprivileged systemd **user** services whose
+  units are rendered from `deploy/systemd/*.service.in` by the release bundle
+  installer (`install.sh`). `fnd init` and `fnl serve` create state only and
+  never manage systemd. There is no system-wide provider/lighthouse deployment.
+  `fnl` has no `init` subcommand: `config.json` is hand-written and the first
+  `fnl serve` creates `state.json` atomically. The installer enables units but
+  never starts them, and refuses to overwrite a unit serving another directory.
 - The device agent is the only component that needs root: it owns TUN devices
-  and network capabilities as `friendsnet-agent.service`. Provider/lighthouse
-  init may print agent commands but must never install, enable, or run them.
+  and network capabilities as `friendsnet-agent.service`. The installer installs
+  and enables its system units only when `fn` is selected (non-root invocation
+  re-invokes only the `fn` phase through sudo; root invocation accepts only
+  `fn`), detects the Nebula binary path, and warns when Nebula is missing.
+  Provider/lighthouse init may print agent commands but must never install,
+  enable, or run them.
 - Provider has no device listener: only the loopback admin listener is bound. Hosts use a lighthouse transfer endpoint; the provider connects outbound to lighthouses and publishes provider-signed, host-encrypted state.
 - Lighthouse must keep its admin listener loopback-only; public listeners are the claim/tunnel port, transfer TCP range, and Nebula UDP port. The transfer port serves host state and relays opaque invitation acceptance; it does not forward provider TLS.
 
@@ -66,7 +72,7 @@ make dist-lighthouse  # offline lighthouse bundles under dist/ (cleans stale lig
 
 ## Deployment notes
 
-- `make dist` outputs `dist/friendsnet-linux-<arch>/` directories and `dist/friendsnet-linux-<arch>.tar.gz` tarballs. `deploy/install.sh` defaults to `SRC=dist` and expects flat binaries there; after `make build` use `SRC=bin`, or point `SRC` at the extracted directory.
+- `make dist` outputs `dist/friendsnet-linux-<arch>/` directories and `dist/friendsnet-linux-<arch>.tar.gz` tarballs. `install.sh` resolves binaries and `systemd/*.service.in` templates relative to itself (`$SCRIPT_DIR`); the extracted bundle works without a source checkout. From the repository, use `SRC=bin ./deploy/install.sh ...` after `make build` (or `SRC=dist/friendsnet-linux-<arch>`).
 - Provider needs no inbound public port. A public lighthouse needs claim/tunnel TCP, the configured transfer TCP range, and Nebula UDP opened in the host firewall; systemd units are in `deploy/systemd/`.
 
 ## OpenSpec

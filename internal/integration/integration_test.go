@@ -158,17 +158,16 @@ func (s *stack) addLighthouse(t *testing.T) *lighthouse.Instance {
 	transferPort := freePortBlock(t, 4)
 	ladminPort := freePort(t)
 	ldir := t.TempDir()
-	res, err := lighthouse.Init(lighthouse.InitOptions{
-		Dir: ldir, Name: fmt.Sprintf("lh%d", len(s.lights)+1), PublicHost: "127.0.0.1", ClaimPort: claimPort,
-		ClaimAddr:         fmt.Sprintf("127.0.0.1:%d", claimPort),
-		AdminAddr:         fmt.Sprintf("127.0.0.1:%d", ladminPort),
-		TransferPortStart: transferPort, TransferPortEnd: transferPort + 3, UDPPortStart: 4242, UDPPortEnd: 4245,
-	})
-	if err != nil {
+	cfg := lighthouse.DefaultConfig(fmt.Sprintf("lh%d", len(s.lights)+1), "127.0.0.1")
+	cfg.ClaimPort = claimPort
+	cfg.ClaimAddr = fmt.Sprintf("127.0.0.1:%d", claimPort)
+	cfg.AdminAddr = fmt.Sprintf("127.0.0.1:%d", ladminPort)
+	cfg.TransferPortStart, cfg.TransferPortEnd = transferPort, transferPort+3
+	cfg.UDPPortStart, cfg.UDPPortEnd = 4242, 4245
+	if err := cfg.Save(lighthouse.Layout(ldir).ConfigPath); err != nil {
 		t.Fatal(err)
 	}
-	_ = res
-	inst, err := lighthouse.Open(ldir)
+	inst, err := lighthouse.OpenOrInitialize(ldir)
 	if err != nil {
 		t.Fatal(err)
 	}

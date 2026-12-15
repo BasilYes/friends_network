@@ -25,8 +25,8 @@ MUST override the default.
 
 #### Scenario: Lighthouse uses the XDG data directory
 
-- **WHEN** an operator runs `fnl init` without a directory flag or `FNL_DIR`
-- **THEN** lighthouse state is created under `~/.local/share/friendsnet/lighthouse`
+- **WHEN** an operator runs a lighthouse command without `--dir` or `FNL_DIR`
+- **THEN** it uses `~/.local/share/friendsnet/lighthouse`
 
 #### Scenario: XDG_DATA_HOME is honored
 
@@ -45,96 +45,57 @@ MUST override the default.
 
 ### Requirement: Interactive initialization
 
-`fnd init` and `fnl init` SHALL prompt for missing setup values when standard
-input and output are terminals. Non-terminal input and an explicit `--yes` MUST
-use flags and defaults without prompting, so scripts and tests remain
-non-interactive.
+`fnd init` SHALL prompt for missing setup values when standard input and output
+are terminals. Non-terminal input and an explicit `--yes` MUST use flags and
+defaults without prompting, so scripts and tests remain non-interactive. The
+lighthouse MUST NOT have an initialization command or setup prompts; its
+configuration is supplied through `config.json`.
 
 #### Scenario: Provider prompts on a terminal
 
 - **WHEN** an operator runs `fnd init` interactively
-- **THEN** it prompts for the provider name, data directory, admin address, password handling, and whether to install the user service
+- **THEN** it prompts for the provider name, data directory, admin address, and password handling, and does not ask about service installation
 
 #### Scenario: Lighthouse prompts on a terminal
 
-- **WHEN** an operator runs `fnl init` interactively
-- **THEN** it prompts for the instance name, public host, claim port, transfer range, UDP port, and whether to install the user service
+- **WHEN** an operator runs a `fnl` command on a terminal
+- **THEN** it does not prompt for setup values or service installation, because configuration is supplied through `config.json`
+
+#### Scenario: Lighthouse has no initialization prompt
+
+- **WHEN** an operator needs a lighthouse instance
+- **THEN** configuration is written directly to `config.json` and `fnl serve` does not prompt for setup values
 
 #### Scenario: Non-terminal execution does not prompt
 
-- **WHEN** `fnd init` or `fnl init` runs with non-terminal input and no `--yes`
+- **WHEN** `fnd init` runs with non-terminal input and no `--yes`
 - **THEN** it uses the supplied flags and defaults and exits without reading input
 
 #### Scenario: --yes suppresses prompts
 
-- **WHEN** the operator passes `--yes`
+- **WHEN** the operator passes `--yes` to `fnd init`
 - **THEN** initialization completes without prompting even on a terminal
-
-### Requirement: systemd user service lifecycle
-
-On a supported systemd host, initialization SHALL install and start a systemd
-user service for the provider or lighthouse when service installation is
-selected: confirmed interactively, or requested with `--service`. It MUST NOT
-attempt service management for a non-interactive run without `--service`, MUST
-NOT install or run anything when `--no-service` is set, MUST NOT require root,
-and MUST NOT create a system user, system unit, or `/var/lib/friendsnet`
-directory for either component.
-
-#### Scenario: Fresh provider install starts the service
-
-- **WHEN** `fnd init` completes with service installation enabled
-- **THEN** a user unit is written under the systemd user configuration directory and the service is enabled and started
-
-#### Scenario: Fresh lighthouse install starts the service
-
-- **WHEN** `fnl init` completes with service installation enabled
-- **THEN** a user unit is written and the lighthouse service is enabled and started
-
-#### Scenario: --no-service skips service management
-
-- **WHEN** initialization runs with `--no-service`
-- **THEN** no unit file is written and no systemd command is run
-
-#### Scenario: User manager is unavailable
-
-- **WHEN** the systemd user manager cannot be reached
-- **THEN** initialization keeps the generated unit file, reports the manual `systemctl --user` commands, and still succeeds
-
-#### Scenario: Boot start requires linger
-
-- **WHEN** the service is installed and `loginctl enable-linger` succeeds
-- **THEN** the service can start at boot without an interactive login
-
-#### Scenario: Linger cannot be enabled
-
-- **WHEN** enabling linger is refused
-- **THEN** initialization warns and prints the command the operator must run to allow boot start
-
-#### Scenario: Existing provider is re-initialized
-
-- **WHEN** `fnd init` runs against an already initialized provider directory
-- **THEN** it does not replace the provider identity and offers only to refresh or install the user service
 
 ### Requirement: Home-compatible service units
 
-Generated user units SHALL reference absolute binary and state paths and MUST
-NOT depend on `/var/lib/friendsnet`, `StateDirectory=`, `ProtectHome=`, or
-root-only service directives. The service MUST run as the invoking user.
+Installer-written user units SHALL reference absolute binary and state paths and
+MUST NOT depend on `/var/lib/friendsnet`, `StateDirectory=`, `ProtectHome=`, or
+root-only service directives. The service MUST run as the installing user.
 
 #### Scenario: Generated unit starts from the home directory
 
-- **WHEN** the service is started by the user manager
+- **WHEN** the installer-generated provider or lighthouse user service starts
 - **THEN** it opens the configured data directory directly and does not require a system state directory
 
 #### Scenario: Hardening does not hide home state
 
-- **WHEN** a user unit is rendered
+- **WHEN** a user unit is installed by the release installer
 - **THEN** it omits filesystem restrictions that would make the home-directory data inaccessible
 
 #### Scenario: A unit serving another directory is refused
 
 - **WHEN** the target user unit already points at a different data directory
-- **THEN** initialization refuses to overwrite it and reports the directory the unit serves
+- **THEN** the installer refuses to overwrite it and reports the directory the unit serves
 
 ### Requirement: Unprivileged lighthouse Nebula supervision
 
@@ -165,27 +126,163 @@ root Nebula unit or `nebula_*_command` configuration.
 
 ### Requirement: Privileged agent boundary
 
-Provider and lighthouse initialization MUST NOT install, enable, or run the
-device agent. It SHALL print the device-side commands for joining and enabling
-the agent's system service.
+Provider and lighthouse commands MUST NOT install, enable, or run the device
+agent. The release installer SHALL install the agent only when `fn` is
+selected, and `fnd init` SHALL print the device-side commands for joining and
+starting the agent's system service.
 
 #### Scenario: Provider init prints agent guidance
 
 - **WHEN** `fnd init` completes
-- **THEN** it prints the `fn join` and `systemctl enable --now friendsnet-agent` commands without executing them
+- **THEN** it prints the `fn join` and agent service start commands without executing them
 
 #### Scenario: Agent remains a system service
 
-- **WHEN** the operator follows the printed guidance
+- **WHEN** the operator selects `fn` in the release installer and follows the printed guidance
 - **THEN** the agent runs as a privileged system service with its established state directory
 
 ### Requirement: Non-interactive script safety
 
-Test and automation entry points SHALL disable interactive prompting and user
-service management so they cannot modify the invoking user's systemd
-configuration.
+Test and automation entry points SHALL disable interactive prompting and MUST
+NOT install systemd units or invoke `systemctl`/`loginctl`, so they cannot
+modify the invoking user's systemd configuration.
 
 #### Scenario: Smoke test leaves the user manager untouched
 
-- **WHEN** the repository smoke test initializes a provider or lighthouse
-- **THEN** it passes non-interactive and no-service options and writes no unit file
+- **WHEN** the repository smoke test initializes a provider or runs a lighthouse
+- **THEN** it writes no unit file and runs no systemd command
+
+### Requirement: Release installer component selection
+
+The release bundle installer SHALL let the operator select `fn`, `fnd`, and
+`fnl` and install only the selected components. Without arguments on a terminal
+it SHALL present a component selection prompt; without arguments off a terminal
+it MUST fail instead of guessing. Positional component names MUST work
+non-interactively.
+
+#### Scenario: Interactive component selection
+
+- **WHEN** the operator runs `install.sh` with no arguments on a terminal
+- **THEN** it prompts for the components to install and installs only those selected
+
+#### Scenario: Non-interactive invocation requires selection
+
+- **WHEN** `install.sh` runs without arguments and without a terminal
+- **THEN** it exits with an error instead of installing any component
+
+#### Scenario: Scriptable component selection
+
+- **WHEN** the operator runs `install.sh fnd fnl`
+- **THEN** only `fnd` and `fnl` are installed and no prompt is shown
+
+### Requirement: Installer privilege split
+
+The installer SHALL preserve unprivileged provider and lighthouse deployment.
+When run without root, it SHALL install selected `fnd`/`fnl` components as the
+invoking user and, if `fn` is also selected, re-invoke only the `fn` installation
+through `sudo`. When run as root, it SHALL allow only `fn` and MUST reject
+`fnd` or `fnl`.
+
+#### Scenario: Unprivileged provider and lighthouse install
+
+- **WHEN** an ordinary user selects `fnd` and `fnl` in the installer
+- **THEN** the installer writes no system files and does not request root
+
+#### Scenario: Privileged agent phase uses sudo
+
+- **WHEN** an ordinary user selects `fn` together with `fnd` or `fnl`
+- **THEN** the installer prompts for privilege only for the `fn` phase and installs the other components as the invoking user
+
+#### Scenario: Root invocation rejects user services
+
+- **WHEN** the installer runs as root and `fnd` or `fnl` is selected
+- **THEN** it exits with an actionable error and installs none of those components
+
+### Requirement: Installer-owned user service units
+
+For selected `fnd` and `fnl` components the installer SHALL install binaries
+under the user prefix, render concrete systemd user units with absolute binary
+and data paths, reload the user manager, enable the units, and enable linger
+best-effort. It MUST NOT start the units, and it SHALL print the command to
+start them after initialization.
+
+#### Scenario: Provider user unit is installed and enabled
+
+- **WHEN** the installer installs `fnd` as an ordinary user
+- **THEN** it writes `friendsnet-provider.service`, reloads the user manager, enables it without starting it, and attempts to enable linger
+
+#### Scenario: Lighthouse user unit uses child Nebula supervision
+
+- **WHEN** the installer installs `fnl` for a named instance
+- **THEN** it writes `friendsnet-lighthouse-<name>.service` with `--dir` and `--nebula-mode child` and enables it without starting it
+
+#### Scenario: Installer reports missing Nebula
+
+- **WHEN** the installer installs `fnl` and no `nebula` executable is found
+- **THEN** it warns the operator but still installs the lighthouse binary and unit
+
+### Requirement: Installer-owned privileged agent units
+
+When `fn` is selected, the installer SHALL install the agent binary and system
+units under root-owned paths, render the Nebula template with the detected
+`nebula` executable path, warn when Nebula is missing, reload the system manager,
+and enable the agent unit without starting it.
+
+#### Scenario: Agent system units are installed
+
+- **WHEN** the installer performs the root `fn` phase
+- **THEN** it installs `fn`, `friendsnet-agent.service`, and `friendsnet-nebula@.service`, reloads systemd, and enables `friendsnet-agent.service`
+
+#### Scenario: Nebula unit uses detected path
+
+- **WHEN** `nebula` is found while installing `fn`
+- **THEN** the installed `friendsnet-nebula@.service` invokes that absolute path
+
+#### Scenario: Missing Nebula warns on agent install
+
+- **WHEN** `nebula` is not found while installing `fn`
+- **THEN** the installer warns the operator and completes installation with the fallback Nebula path
+
+### Requirement: Retired system-wide provider and lighthouse deployment
+
+The project MUST NOT provide or install system-wide root-owned provider or
+lighthouse units, a `friendsnet` system user for them, or a `SYSTEM_WIDE`
+installer option. Provider and lighthouse deployment is always the user-service
+shape.
+
+#### Scenario: System-wide option is absent
+
+- **WHEN** an operator inspects the installer and bundled assets
+- **THEN** no system-wide provider/lighthouse units or `SYSTEM_WIDE` switch are provided
+
+### Requirement: Lighthouse configuration and first-run state initialization
+
+`fnl` MUST NOT provide an `init` subcommand. `fnl serve` SHALL require an
+existing `config.json`, fail with its path and a minimal example when missing or
+invalid, and auto-initialize `state.json` (instance identity, Nebula keypair,
+self-signed TLS certificate) when absent. Other commands MUST NOT create state.
+
+#### Scenario: Missing config fails clearly
+
+- **WHEN** `fnl serve` runs in a directory without `config.json`
+- **THEN** it exits with an actionable error naming the path and showing a minimal config example, and creates no state
+
+#### Scenario: First serve initializes state
+
+- **WHEN** `fnl serve` runs with a valid hand-written `config.json` and no `state.json`
+- **THEN** it generates the instance identity, Nebula keypair, and self-signed TLS certificate, saves `state.json`, and serves without generating a claim code
+
+#### Scenario: Subsequent serve reuses state
+
+- **WHEN** `fnl serve` runs again with existing state
+- **THEN** it keeps the existing identity and state and starts serving
+
+#### Scenario: Other commands do not initialize state
+
+- **WHEN** a local command other than `fnl serve` opens a directory with no `state.json`
+- **THEN** it reports that the instance is not initialized and does not create keys or state
+
+#### Scenario: Init command is removed
+
+- **WHEN** the operator invokes `fnl init`
+- **THEN** the CLI reports an unknown command instead of initializing an instance

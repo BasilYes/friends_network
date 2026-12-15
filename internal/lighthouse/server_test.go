@@ -1086,7 +1086,7 @@ func TestSecondClaimGetsDistinctPorts(t *testing.T) {
 	dir := t.TempDir()
 	base := contiguousFreePorts(t, 2)
 	p := freePort(t)
-	if _, err := Init(InitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
+	if _, err := initTestState(testInitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
 		ClaimAddr: fmt.Sprintf("127.0.0.1:%d", p), AdminAddr: fmt.Sprintf("127.0.0.1:%d", freePort(t)),
 		TransferPortStart: base, TransferPortEnd: base + 1, UDPPortStart: 6001, UDPPortEnd: 6002}); err != nil {
 		t.Fatal(err)
@@ -1208,7 +1208,7 @@ func TestTwoProvidersShareOneLighthouse(t *testing.T) {
 	dir := t.TempDir()
 	base := contiguousFreePorts(t, 2)
 	p := freePort(t)
-	if _, err := Init(InitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
+	if _, err := initTestState(testInitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
 		ClaimAddr: fmt.Sprintf("127.0.0.1:%d", p), AdminAddr: fmt.Sprintf("127.0.0.1:%d", freePort(t)),
 		TransferPortStart: base, TransferPortEnd: base + 1, UDPPortStart: 6101, UDPPortEnd: 6102}); err != nil {
 		t.Fatal(err)

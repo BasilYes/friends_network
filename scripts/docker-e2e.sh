@@ -172,29 +172,35 @@ docker build --tag "$E2E_IMAGE" --file deploy/docker/Dockerfile.e2e . \
 ok "image built: $E2E_IMAGE"
 
 # ---------------------------------------------------------------------------
-log "initialize provider and lighthouse identities (one-off containers)"
-dc run --rm --no-deps lh-a fnl init \
-  --dir /state/lighthouse --name lh-a --public-host lh-a \
-  --claim-addr 0.0.0.0:9443 --admin-addr 127.0.0.1:9444 \
-  --claim-port 9443 --transfer-start 20000 --transfer-end 20010 \
-  --udp-port-start 4242 --udp-port-end 4245 \
-  --yes --no-service >"$E2E_ROOT/lh-a.claim" 2>"$E2E_ROOT/lh-a.init.log" \
-  || die "lh-a init failed: $(cat "$E2E_ROOT/lh-a.init.log")"
-dc run --rm --no-deps lh-b fnl init \
-  --dir /state/lighthouse --name lh-b --public-host lh-b \
-  --claim-addr 0.0.0.0:9443 --admin-addr 127.0.0.1:9444 \
-  --claim-port 9443 --transfer-start 20000 --transfer-end 20010 \
-  --udp-port-start 4242 --udp-port-end 4245 \
-  --yes --no-service >"$E2E_ROOT/lh-b.claim" 2>"$E2E_ROOT/lh-b.init.log" \
-  || die "lh-b init failed: $(cat "$E2E_ROOT/lh-b.init.log")"
+write_lighthouse_config() {
+  local dir=$1 name=$2
+  cat >"$dir/config.json" <<JSON
+{
+  "name": "$name",
+  "public_host": "$name",
+  "claim_addr": "0.0.0.0:9443",
+  "admin_addr": "127.0.0.1:9444",
+  "claim_port": 9443,
+  "transfer_port_start": 20000,
+  "transfer_port_end": 20010,
+  "udp_port_start": 4242,
+  "udp_port_end": 4245
+}
+JSON
+  chmod 600 "$dir/config.json"
+}
+
+log "write lighthouse configs and initialize provider identities (one-off containers)"
+write_lighthouse_config "$E2E_ROOT/lh-a" lh-a
+write_lighthouse_config "$E2E_ROOT/lh-b" lh-b
 
 dc run --rm --no-deps prov-a fnd init \
   --dir /state/provider --name Alice --password password123 \
-  --admin-addr 127.0.0.1:8444 --yes --no-service \
+  --admin-addr 127.0.0.1:8444 --yes \
   >"$E2E_ROOT/prov-a.init" 2>&1 || die "prov-a init failed: $(cat "$E2E_ROOT/prov-a.init")"
 dc run --rm --no-deps prov-b fnd init \
   --dir /state/provider --name Bob --password password123 \
-  --admin-addr 127.0.0.1:8444 --yes --no-service \
+  --admin-addr 127.0.0.1:8444 --yes \
   >"$E2E_ROOT/prov-b.init" 2>&1 || die "prov-b init failed: $(cat "$E2E_ROOT/prov-b.init")"
 
 ok "provider and lighthouse state initialized"

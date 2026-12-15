@@ -54,7 +54,7 @@ listener on the new port, and answers `200` with an approved
 
 ## Claim codes
 
-- `fnl init` never mints a code.
+- First-run state creation by `fnl serve` never mints a code.
 - `fnl claim code [--ttl]` rotates any previous code, stores only its hash, and
   prints the single-use `friendsnet-lighthouse://claim?...` URL. Default TTL is
   one hour.

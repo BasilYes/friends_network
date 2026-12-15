@@ -16,7 +16,8 @@ audit, and lighthouse registrations.
   by the designated lighthouse; cached state is served by any advertised
   lighthouse transfer endpoint.
 - **Unprivileged by default.** The provider runs as the invoking user from
-  `$XDG_DATA_HOME/friendsnet/provider`; `fnd init` writes a systemd user unit.
+  `$XDG_DATA_HOME/friendsnet/provider`; the release bundle installer writes the
+  systemd user unit, and `fnd init` only creates state.
 - **All secrets are local.** `master.key` unwraps the CA and control-plane
   private keys. Neither the database nor a backup without the master key can
   sign anything.

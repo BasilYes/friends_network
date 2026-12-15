@@ -5,18 +5,41 @@ port, and no system-wide install.
 
 ## Install
 
+The release bundle is self-contained. Extract it and run its installer as the
+user that will own the provider:
+
 ```bash
-install -m 0755 fnd ~/.local/bin/fnd
+tar xzf friendsnet-linux-amd64.tar.gz
+cd friendsnet-linux-amd64
+./install.sh fnd
 ```
 
-The release bundle installs it under a prefix instead; `deploy/install.sh`
-copies `fnd`, `fn`, and `fnl` from `SRC` (default `dist`, or `bin` after
-`make build`) into `$PREFIX/bin`.
+The installer places `fnd` under the user prefix (`~/.local/bin/fnd` by
+default), renders `friendsnet-provider.service` into
+`$XDG_CONFIG_HOME/systemd/user` (normally `~/.config/systemd/user`), reloads the
+user manager, enables the unit without starting it, and enables linger
+best-effort. Run `./install.sh` with no arguments on a terminal to choose
+components interactively, or pass positional components or
+`--components fnd,fnl`.
+
+Relevant installer options:
+
+| Option | Meaning |
+| --- | --- |
+| `--prefix DIR` | User binary prefix; default `~/.local`. |
+| `--provider-dir DIR` | Data directory rendered into the unit; default `$FND_DIR` or the XDG path. |
+
+Use the same directory with `fnd init --dir DIR` (or `FND_DIR`). The provider is
+never installed by root; running the installer as root accepts only `fn`.
+Selecting `fnl` in the same invocation warns when no Nebula executable is found.
+
+The installer never starts the service. Initialize the provider first, then
+start `friendsnet-provider.service` with `systemctl --user start`.
 
 ## Initialize
 
 On a terminal, `fnd init` prompts for the provider name, data directory, admin
-address, and password generation, then offers to install a systemd user unit:
+address, and password generation:
 
 ```bash
 fnd init
@@ -25,7 +48,7 @@ fnd init
 Scripted initialization is deterministic and never prompts:
 
 ```bash
-fnd init --yes --name "Alice" --password "$ADMIN_PASSWORD" --no-service
+fnd init --yes --name "Alice" --password "$ADMIN_PASSWORD"
 ```
 
 | Flag | Meaning |
@@ -35,20 +58,26 @@ fnd init --yes --name "Alice" --password "$ADMIN_PASSWORD" --no-service
 | `--password PASSWORD` | Admin password; generated when omitted. |
 | `--admin-addr ADDR` | Loopback admin listener; default `127.0.0.1:8444`. |
 | `--yes` | Never prompt. |
-| `--service` | Install and start the user unit without asking. |
-| `--no-service` | Write no unit and run no systemd command. |
 
 Initialization prints the provider ID, control-plane fingerprint, admin password,
 and TOTP secret once. Save them; the password is stored only as a hash. The
-master key is written to `master.key` with mode `0600`.
+master key is written to `master.key` with mode `0600`. It also prints the
+device-side `fn join` command and the command to start the agent service; it
+never installs or runs the agent.
 
-Re-running against an initialized directory keeps its identity and only offers
-the service step. Installing the service refuses to overwrite a
-`friendsnet-provider.service` unit that points at another data directory.
+Re-running against an initialized directory keeps its identity and prints the
+same next steps.
 
 ## Run
 
-With the user unit, the service runs:
+With the installer-written user unit, initialize first, then start it:
+
+```bash
+fnd init --dir ~/.local/share/friendsnet/provider
+systemctl --user start friendsnet-provider.service
+```
+
+The service runs:
 
 ```bash
 fnd serve --dir ~/.local/share/friendsnet/provider
@@ -71,8 +100,10 @@ it start at boot without an interactive login:
 loginctl enable-linger "$USER"
 ```
 
-If the user manager is unreachable, `fnd init` keeps the unit file and prints the
-`systemctl --user` commands to run manually.
+If the user manager is unreachable, the installer keeps the unit file and prints
+the `systemctl --user` commands to run manually. The installer refuses to
+overwrite an existing unit that serves another data directory and reports the
+directory that unit serves.
 
 ## Environment
 
@@ -115,19 +146,19 @@ master key with the database or the backup is unusable.
 
 ## Upgrade and rollback
 
-Stop the user service, replace the binary, start it again; migrations run on the
-next open. Roll back with the previous binary and, if the schema changed, a
-pre-upgrade backup. Restore a backup rather than running an older binary against
-a newer database.
-
-## System-wide opt-in
-
-The legacy root-owned shape remains available:
+Re-run the bundle installer with the same component selection and options, then
+restart the user service:
 
 ```bash
-SYSTEM_WIDE=1 sudo deploy/install.sh
+./install.sh fnd
+systemctl --user restart friendsnet-provider.service
 ```
 
-That installs `deploy/systemd/system-wide/friendsnet-provider.service`, creates
-the `friendsnet` system user, and requires
-`fnd init --dir /var/lib/friendsnet/provider`. It is not the default.
+Migrations run on the next open. Roll back with the previous binary and, if the
+schema changed, a pre-upgrade backup. Restore a backup rather than running an
+older binary against a newer database.
+
+## System-wide deployment
+
+There is no system-wide provider deployment or root-owned provider unit; use
+the user service above.

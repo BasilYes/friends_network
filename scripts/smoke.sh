@@ -32,14 +32,23 @@ cat > "$FN/config.json" <<'JSON'
 JSON
 
 "$BIN/fnd" init --dir "$FND" --name Alice --password password123 \
-  --admin-addr "127.0.0.1:$PA" --yes --no-service > "$ROOT/fnd-init.txt"
+  --admin-addr "127.0.0.1:$PA" --yes > "$ROOT/fnd-init.txt"
 "$BIN/fnd" serve --dir "$FND" > "$ROOT/fnd.log" 2>&1 & PF=$!
 
-"$BIN/fnl" init --dir "$FNL" --name lh1 --public-host 127.0.0.1 \
-  --claim-addr "127.0.0.1:$LA" --admin-addr "127.0.0.1:$PC" \
-  --claim-port "$LA" --transfer-start "$TP" --transfer-end "$TP" \
-  --udp-port-start "$UDP" --udp-port-end "$UDP" \
-  --yes --no-service > "$ROOT/fnl-init.txt"
+mkdir -p "$FNL"
+cat > "$FNL/config.json" <<JSON
+{
+  "name": "lh1",
+  "public_host": "127.0.0.1",
+  "claim_addr": "127.0.0.1:$LA",
+  "admin_addr": "127.0.0.1:$PC",
+  "claim_port": $LA,
+  "transfer_port_start": $TP,
+  "transfer_port_end": $TP,
+  "udp_port_start": $UDP,
+  "udp_port_end": $UDP
+}
+JSON
 "$BIN/fnl" serve --dir "$FNL" > "$ROOT/fnl.log" 2>&1 & LF=$!
 
 for _ in $(seq 1 100); do

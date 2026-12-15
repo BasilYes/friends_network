@@ -93,18 +93,28 @@ func ValidNebulaMode(mode string) bool {
 	return false
 }
 
-// LoadConfig loads a lighthouse config.
+// MinimalConfigExample is the smallest valid config.json an operator can write.
+const MinimalConfigExample = `{"public_host": "lh.example.net"}`
+
+// LoadConfig loads a lighthouse config with actionable errors that name the
+// resolved path and show a minimal example.
 func LoadConfig(path string) (*Config, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("lighthouse config not found at %s; write a minimal config such as %s", path, MinimalConfigExample)
+		}
+		return nil, fmt.Errorf("read lighthouse config %s: %w", path, err)
 	}
 	var c Config
 	if err := json.Unmarshal(b, &c); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("invalid lighthouse config %s: %w; minimal example: %s", path, err, MinimalConfigExample)
 	}
 	c.ApplyDefaults()
-	return &c, c.Validate()
+	if err := c.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid lighthouse config %s: %w; minimal example: %s", path, err, MinimalConfigExample)
+	}
+	return &c, nil
 }
 
 // ApplyDefaults fills omitted values.
@@ -281,21 +291,51 @@ func SaveState(path string, s *State) error {
 	return writeAtomic(path, b, 0o600)
 }
 
+// saveStateNew writes a new state file atomically without replacing an
+// existing one. It returns fs.ErrExist when another process won the race.
+func saveStateNew(path string, s *State) error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Link(tmp, path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return fs.ErrExist
+		}
+		return err
+	}
+	return nil
+}
+
 // Exists reports whether an instance has been initialized.
 func Exists(dir string) bool {
 	_, err := os.Stat(Layout(dir).StatePath)
 	return err == nil
-}
-
-// EnsureMissing returns nil when dir has no initialized instance.
-func EnsureMissing(dir string) error {
-	if Exists(dir) {
-		return fmt.Errorf("lighthouse instance already initialized at %s", dir)
-	}
-	if _, err := os.Stat(Layout(dir).StatePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
 }
 
 func writeAtomic(path string, b []byte, mode os.FileMode) error {

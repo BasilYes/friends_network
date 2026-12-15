@@ -158,17 +158,29 @@ dc run --rm --no-deps --user "$E2E_UID:$E2E_GID" lh nebula -version >/dev/null 2
   && ok "Nebula binary is present in the image" || die "Nebula binary is missing"
 
 # ---------------------------------------------------------------------------
-log "initialize identities (one-off containers as the host user)"
-dc run --rm --no-deps --user "$E2E_UID:$E2E_GID" lh fnl init \
-  --dir /state/lighthouse --name lh --public-host lh \
-  --claim-addr 0.0.0.0:9443 --admin-addr 127.0.0.1:9444 \
-  --claim-port 9443 --transfer-start 20000 --transfer-end 20000 \
-  --udp-port-start 4242 --udp-port-end 4245 \
-  --yes --no-service >"$E2E_ROOT/lh.claim" 2>"$E2E_ROOT/lh.init.log" \
-  || die "lighthouse init failed: $(cat "$E2E_ROOT/lh.init.log")"
+write_lighthouse_config() {
+  local dir=$1 name=$2
+  cat >"$dir/config.json" <<JSON
+{
+  "name": "$name",
+  "public_host": "$name",
+  "claim_addr": "0.0.0.0:9443",
+  "admin_addr": "127.0.0.1:9444",
+  "claim_port": 9443,
+  "transfer_port_start": 20000,
+  "transfer_port_end": 20000,
+  "udp_port_start": 4242,
+  "udp_port_end": 4245
+}
+JSON
+  chmod 600 "$dir/config.json"
+}
+
+log "write lighthouse config and initialize provider identity (one-off container)"
+write_lighthouse_config "$E2E_ROOT/lh" lh
 dc run --rm --no-deps --user "$E2E_UID:$E2E_GID" prov fnd init \
   --dir /state/provider --name Alice --password password123 \
-  --admin-addr 127.0.0.1:8444 --yes --no-service \
+  --admin-addr 127.0.0.1:8444 --yes \
   >"$E2E_ROOT/prov.init" 2>&1 || die "provider init failed: $(cat "$E2E_ROOT/prov.init")"
 
 # Teach the lighthouse to run the real Nebula process on provision/reload.

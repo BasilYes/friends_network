@@ -5,71 +5,67 @@ It needs no root and no TUN device: its Nebula children run with TUN disabled.
 
 ## Install
 
-```bash
-install -m 0755 fnl ~/.local/bin/fnl
-```
+The host should have a `nebula` binary available for configuration testing and,
+in `child` mode, for supervision. The container image embeds a pinned Nebula.
+The installer warns when no Nebula executable is found but still installs the
+lighthouse binary and unit.
 
-The host must have a `nebula` binary available for configuration testing and, in
-`child` mode, for supervision. The container image embeds a pinned Nebula.
-
-## Initialize
-
-```bash
-fnl init --public-host lh1.example.net
-```
-
-On a terminal it prompts for the instance name, public host, claim port, transfer
-range, UDP range, and whether to install the user unit. Initialization:
-
-1. Generates the instance identity, Nebula keypair, and self-signed claim TLS
-   certificate. It does **not** generate a claim code or URL.
-2. Writes `nebula_mode: child` when a service is installed.
-3. Writes `$XDG_CONFIG_HOME/systemd/user/friendsnet-lighthouse-<name>.service`
-   running `fnl serve --dir <dir> --nebula-mode child`.
-4. Reloads the user manager, enables and starts the unit, and enables linger
-   best-effort.
-
-Non-interactive setup:
+The release bundle is self-contained. Extract it and install `fnl` as the user
+that will own the lighthouse:
 
 ```bash
-fnl init --yes --no-service \
-  --name lh1 --public-host lh1.example.net \
-  --claim-port 9443 --transfer-start 20000 --transfer-end 20100 \
-  --udp-port-start 6000 --udp-port-end 6100
+tar xzf friendsnet-linux-amd64.tar.gz
+cd friendsnet-linux-amd64
+./install.sh fnl --lighthouse-name lh1
 ```
 
-| Flag | Meaning |
+The installer places `fnl` under the user prefix (`~/.local/bin/fnl` by
+default), renders `friendsnet-lighthouse-<name>.service` into
+`$XDG_CONFIG_HOME/systemd/user` (normally `~/.config/systemd/user`) with the
+instance directory and `--nebula-mode child`, reloads the user manager, enables
+the unit without starting it, and enables linger best-effort. On a terminal it
+prompts for the instance name when `--lighthouse-name` is absent.
+
+Relevant installer options:
+
+| Option | Meaning |
 | --- | --- |
-| `--dir DIR` | State directory; default `$FNL_DIR` or the XDG path. |
-| `--name NAME` | Instance name; also the unit-name fragment. |
-| `--public-host HOST` | Hostname or IP providers and devices use. Required. |
-| `--claim-addr ADDR` | Claim listener address; default `0.0.0.0:<claim-port>`. |
-| `--admin-addr ADDR` | Admin listener address; default `127.0.0.1:9444`. |
-| `--claim-port N` | Claim/tunnel TCP port; default `9443`. |
-| `--transfer-start`, `--transfer-end` | Transfer TCP range; default `20000-20100`. |
-| `--udp-port-start`, `--udp-port-end` | Per-binding Nebula UDP range; default `6000-6100`. One end alone collapses the range. |
-| `--udp-port N` | Deprecated one-port alias. |
-| `--nebula-mode MODE` | `auto`, `child`, or `systemd`; a service install forces `child`. |
-| `--yes` | Never prompt. |
-| `--service`, `--no-service` | Force or forbid the user unit. |
+| `--prefix DIR` | User binary prefix; default `~/.local`. |
+| `--lighthouse-name NAME` | Instance name; sanitized into the unit name. Default `lighthouse`. |
+| `--lighthouse-dir DIR` | Data directory rendered into the unit; default `$FNL_DIR` or the XDG path. |
+| `--nebula-bin PATH` | Nebula executable for the missing-Nebula check; default `$NEBULA_BIN`, `command -v nebula`, then `/usr/bin/nebula`. |
 
-A user unit cannot bind ports below 1024; initialization rejects them when
-installing a service. A unit name collision with a different directory is
-refused, so two instances on one account need distinct names.
+Use the same directory with `fnl --dir DIR` (or `FNL_DIR`). The installer never
+starts the service, and it refuses to overwrite an existing unit that serves
+another data directory.
 
-## Mint a claim URL
+## Configure
 
-```bash
-fnl claim code            # one-hour TTL
-fnl claim code --ttl 30m
+Write `config.json` in the data directory by hand. A minimal file is:
+
+```json
+{"public_host": "lh1.example.net"}
 ```
 
-The command rotates any previous code, stores only its hash, and prints the
-single-use claim URL and expiry. Share it with the provider administrator over a
-trusted channel. Mint another code to invite another provider or network. There
-is never an automatic code, including at startup or after revocation.
+`ApplyDefaults` fills in the instance name, listener addresses, claim port,
+transfer range, and Nebula UDP range. The full set of keys is documented under
+[Configuration](#configuration) below.
+
+There is no initialization command and no setup prompt. `fnl serve` generates
+the instance identity, Nebula keypair, and self-signed claim TLS certificate on
+its first run when `state.json` is absent. It does **not** generate a claim code
+or URL. Other commands report that the instance is not initialized and never
+create keys or state.
 
 ## Run
+
+After writing `config.json`, start the installed user unit:
+
+```bash
+systemctl --user start friendsnet-lighthouse-lh1
+```
+
+or run the binary in the foreground:
 
 ```bash
 fnl serve --dir ~/.local/share/friendsnet/lighthouse --nebula-mode child
@@ -90,6 +86,18 @@ When no provider is bound and no code is active, `serve` logs:
 ```text
 fnl: no provider is bound and no claim code is active; run `fnl claim code` to invite one
 ```
+
+## Mint a claim URL
+
+```bash
+fnl claim code            # one-hour TTL
+fnl claim code --ttl 30m
+```
+
+The command rotates any previous code, stores only its hash, and prints the
+single-use claim URL and expiry. Share it with the provider administrator over a
+trusted channel. Mint another code to invite another provider or network. There
+is never an automatic code, including at startup or after revocation.
 
 ## Configuration
 
@@ -112,10 +120,11 @@ fnl: no provider is bound and no claim code is active; run `fnl claim code` to i
 | `nebula_mode` | `auto`, `child`, or `systemd`. |
 | `nebula_start_command`, `nebula_reload_command`, `nebula_stop_command` | Optional per-binding supervision commands in `auto` mode. |
 
-`--nebula-mode` overrides `nebula_mode` for one run. Service installs pin
-`child`, so a host-wide systemd instance never steals supervision. Configured
-`nebula_*_command` values run once per binding with `FNL_INSTANCE`, `FNL_DIR`,
-`FNL_BINDING`, `FNL_NETWORK`, and `FNL_CONFIG` in the environment.
+The installer's user unit passes `--nebula-mode child`, so Nebula is supervised
+as a child process by default. `--nebula-mode` overrides `nebula_mode` for one
+run. Configured `nebula_*_command` values run once per binding with
+`FNL_INSTANCE`, `FNL_DIR`, `FNL_BINDING`, `FNL_NETWORK`, and `FNL_CONFIG` in
+the environment.
 
 ## Firewall and ports
 
@@ -173,3 +182,15 @@ free transfer and UDP port; exhaustion is reported as a claim error. A network i
 bound at most once per instance. If one binding's listener, tunnel, or Nebula
 process fails, the others keep serving; restart restores every binding it can and
 logs the ones it cannot.
+
+## Upgrade
+
+Re-run the bundle installer with the same instance name and lighthouse directory,
+then restart the unit:
+
+```bash
+./install.sh fnl --lighthouse-name lh1 --lighthouse-dir ~/.local/share/friendsnet/lighthouse
+systemctl --user restart friendsnet-lighthouse-lh1
+```
+
+Existing `config.json` and state continue to work.

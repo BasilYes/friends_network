@@ -19,12 +19,14 @@ instance per binding.
   provider-signed, host-encrypted envelopes. It never decrypts state and never
   parses or stores an invite token.
 - **Unprivileged by default.** It runs as an ordinary user from
-  `$XDG_DATA_HOME/friendsnet/lighthouse`, and its Nebula processes are children of
-  the user service, so no root unit and no `nebula_*_command` are needed.
+  `$XDG_DATA_HOME/friendsnet/lighthouse`; the release bundle installer writes the
+  systemd user unit. Configuration is a hand-written `config.json`, and the first
+  `fnl serve` creates `state.json`. Its Nebula processes are children of the
+  user service, so no root unit and no `nebula_*_command` are needed.
 
 ## Pages
 
-- [setup.md](setup.md) — install, initialize, run, configuration, firewall.
+- [setup.md](setup.md) — install, configure, run, firewall.
 - [state.md](state.md) — on-disk layout, bindings, Nebula material, cache.
 - [deploy-docker.md](deploy-docker.md) — the offline container bundle.
 - [calls/cli.md](calls/cli.md) — every `fnl` command.

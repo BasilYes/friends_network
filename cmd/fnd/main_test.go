@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/basilyes/friends_network/internal/provider"
-	"github.com/basilyes/friends_network/internal/userservice"
 )
 
 // errReader fails if initialization ever reads from input.
@@ -42,7 +41,7 @@ func TestInitInteractiveUsesDefaults(t *testing.T) {
 	// Accept the name, directory, and admin-address defaults, decline a
 	// generated password, and enter one explicitly.
 	input := "\n\n\nn\npassword123\n"
-	if err := runInit([]string{"--dir", dir, "--no-service"}, strings.NewReader(input), &out, &errOut); err != nil {
+	if err := runInit([]string{"--dir", dir}, strings.NewReader(input), &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
 	if !provider.Exists(dir) {
@@ -50,6 +49,11 @@ func TestInitInteractiveUsesDefaults(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Provider initialized") {
 		t.Fatalf("missing success output:\n%s", out.String())
+	}
+	for _, unexpected := range []string{"systemd", "service"} {
+		if strings.Contains(strings.ToLower(out.String()), unexpected) {
+			t.Fatalf("init offered service management %q:\n%s", unexpected, out.String())
+		}
 	}
 }
 
@@ -60,7 +64,7 @@ func TestInitYesSuppressesPromptsOnTerminal(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	dir := t.TempDir()
-	if err := runInit([]string{"--dir", dir, "--password", "password123", "--yes", "--no-service"},
+	if err := runInit([]string{"--dir", dir, "--password", "password123", "--yes"},
 		errReader{}, &out, &errOut); err != nil {
 		t.Fatalf("--yes read from input: %v", err)
 	}
@@ -72,7 +76,7 @@ func TestInitYesSuppressesPromptsOnTerminal(t *testing.T) {
 func TestInitNonInteractiveDoesNotPrompt(t *testing.T) {
 	var out, errOut bytes.Buffer
 	dir := t.TempDir()
-	err := runInit([]string{"--dir", dir, "--name", "Alice", "--password", "password123", "--no-service"},
+	err := runInit([]string{"--dir", dir, "--name", "Alice", "--password", "password123"},
 		errReader{}, &out, &errOut)
 	if err != nil {
 		t.Fatalf("init read from non-terminal input or failed: %v", err)
@@ -85,53 +89,39 @@ func TestInitNonInteractiveDoesNotPrompt(t *testing.T) {
 	}
 }
 
-func TestInitNoServiceRunsNoCommands(t *testing.T) {
-	original := newInstaller
-	t.Cleanup(func() { newInstaller = original })
-	newInstaller = func() (*userservice.Installer, error) {
-		t.Fatal("service installer consulted with --no-service")
-		return nil, nil
-	}
-
-	var out, errOut bytes.Buffer
-	dir := t.TempDir()
-	if err := runInit([]string{"--dir", dir, "--password", "password123", "--yes", "--no-service"}, strings.NewReader(""), &out, &errOut); err != nil {
-		t.Fatal(err)
+func TestInitRejectsRemovedServiceFlags(t *testing.T) {
+	for _, flag := range []string{"--" + "service", "--no-" + "service"} {
+		dir := t.TempDir()
+		var out, errOut bytes.Buffer
+		err := runInit([]string{"--dir", dir, "--password", "password123", "--yes", flag},
+			strings.NewReader(""), &out, &errOut)
+		if err == nil {
+			t.Fatalf("%s was accepted", flag)
+		}
+		if provider.Exists(dir) {
+			t.Fatalf("%s initialized a provider before failing", flag)
+		}
 	}
 }
 
-func TestInitServiceFlagRunsInstall(t *testing.T) {
-	original := newInstaller
-	t.Cleanup(func() { newInstaller = original })
-	var calls [][]string
-	newInstaller = func() (*userservice.Installer, error) {
-		return &userservice.Installer{
-			Dir:  t.TempDir(),
-			User: "tester",
-			Run: func(_ context.Context, name string, args ...string) error {
-				calls = append(calls, append([]string{name}, args...))
-				return nil
-			},
-		}, nil
-	}
-
-	var out, errOut bytes.Buffer
+func TestInitDoesNotTouchUserUnits(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
 	dir := t.TempDir()
-	if err := runInit([]string{"--dir", dir, "--password", "password123", "--yes", "--service"}, strings.NewReader(""), &out, &errOut); err != nil {
+	var out, errOut bytes.Buffer
+	if err := runInit([]string{"--dir", dir, "--password", "password123", "--yes"},
+		strings.NewReader(""), &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) < 2 {
-		t.Fatalf("--service did not run the expected commands: %v", calls)
-	}
-	if got := strings.Join(calls[1], " "); !strings.Contains(got, "enable --now friendsnet-provider.service") {
-		t.Fatalf("service was not enabled: %v", calls)
+	if _, err := os.Stat(filepath.Join(xdg, "systemd")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("fnd init touched the user unit directory: %v", err)
 	}
 }
 
 func TestInitKeepsExistingProviderIdentity(t *testing.T) {
 	dir := t.TempDir()
 	var out, errOut bytes.Buffer
-	if err := runInit([]string{"--dir", dir, "--password", "password123", "--yes", "--no-service"}, strings.NewReader(""), &out, &errOut); err != nil {
+	if err := runInit([]string{"--dir", dir, "--password", "password123", "--yes"}, strings.NewReader(""), &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
 	svc, err := provider.Open(context.Background(), dir)
@@ -143,7 +133,7 @@ func TestInitKeepsExistingProviderIdentity(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if err := runInit([]string{"--dir", dir, "--password", "other", "--yes", "--no-service"}, strings.NewReader(""), &out, &errOut); err != nil {
+	if err := runInit([]string{"--dir", dir, "--password", "other", "--yes"}, strings.NewReader(""), &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "keeping its identity") {
@@ -159,45 +149,6 @@ func TestInitKeepsExistingProviderIdentity(t *testing.T) {
 	}
 }
 
-func TestInitServiceAndNoServiceConflict(t *testing.T) {
-	var out, errOut bytes.Buffer
-	if err := runInit([]string{"--dir", t.TempDir(), "--service", "--no-service"}, strings.NewReader(""), &out, &errOut); err == nil {
-		t.Fatal("conflicting service flags accepted")
-	}
-}
-
-func TestInitInteractiveServiceConfirmInstalls(t *testing.T) {
-	originalIsTerminal, originalInstaller := isTerminal, newInstaller
-	t.Cleanup(func() { isTerminal, newInstaller = originalIsTerminal, originalInstaller })
-	isTerminal = func(io.Reader, io.Writer) bool { return true }
-	var calls [][]string
-	newInstaller = func() (*userservice.Installer, error) {
-		return &userservice.Installer{
-			Dir:  t.TempDir(),
-			User: "tester",
-			Run: func(_ context.Context, name string, args ...string) error {
-				calls = append(calls, append([]string{name}, args...))
-				return nil
-			},
-		}, nil
-	}
-
-	var out, errOut bytes.Buffer
-	dir := t.TempDir()
-	// Accept the name, directory, and admin-address defaults, take the
-	// generated password, and confirm the service install prompt.
-	input := "\n\n\ny\ny\n"
-	if err := runInit([]string{"--dir", dir}, strings.NewReader(input), &out, &errOut); err != nil {
-		t.Fatal(err)
-	}
-	if len(calls) < 2 {
-		t.Fatalf("service confirm did not install the service: %v", calls)
-	}
-	if got := strings.Join(calls[1], " "); !strings.Contains(got, "enable --now friendsnet-provider.service") {
-		t.Fatalf("service was not enabled: %v", calls)
-	}
-}
-
 func TestInitInteractiveReInitSkipsSetupPrompts(t *testing.T) {
 	original := isTerminal
 	t.Cleanup(func() { isTerminal = original })
@@ -205,21 +156,22 @@ func TestInitInteractiveReInitSkipsSetupPrompts(t *testing.T) {
 
 	dir := t.TempDir()
 	var out, errOut bytes.Buffer
-	if err := runInit([]string{"--dir", dir, "--password", "password123", "--yes", "--no-service"}, strings.NewReader(""), &out, &errOut); err != nil {
+	if err := runInit([]string{"--dir", dir, "--password", "password123", "--yes"}, strings.NewReader(""), &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
 
 	out.Reset()
 	errOut.Reset()
-	// Accept the name and directory defaults; no setup prompts may follow.
-	// Reading past the provided lines fails, so an unexpected prompt errors.
-	if err := runInit([]string{"--dir", dir, "--no-service"}, strings.NewReader("\n\n"), &out, &errOut); err != nil {
+	// Accept the name and directory defaults; no setup or service prompts may
+	// follow. Reading past the provided lines fails, so an unexpected prompt
+	// errors.
+	if err := runInit([]string{"--dir", dir}, strings.NewReader("\n\n"), &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "keeping its identity") {
 		t.Fatalf("re-init did not announce identity preservation:\n%s", out.String())
 	}
-	for _, unexpected := range []string{"Admin address", "Generate a strong admin password"} {
+	for _, unexpected := range []string{"Admin address", "Generate a strong admin password", "systemd user service"} {
 		if strings.Contains(out.String(), unexpected) {
 			t.Fatalf("re-init prompted for %q:\n%s", unexpected, out.String())
 		}
@@ -229,40 +181,13 @@ func TestInitInteractiveReInitSkipsSetupPrompts(t *testing.T) {
 func TestInitPrintsAgentGuidance(t *testing.T) {
 	var out, errOut bytes.Buffer
 	dir := t.TempDir()
-	if err := runInit([]string{"--dir", dir, "--password", "password123", "--yes", "--no-service"}, strings.NewReader(""), &out, &errOut); err != nil {
+	if err := runInit([]string{"--dir", dir, "--password", "password123", "--yes"}, strings.NewReader(""), &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"fn join", "sudo systemctl enable --now friendsnet-agent"} {
+	for _, want := range []string{"fn join", "sudo systemctl start friendsnet-agent"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("init output missing agent guidance %q:\n%s", want, out.String())
 		}
-	}
-}
-
-func TestInitServiceRefusesUnitCollision(t *testing.T) {
-	unitDir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", unitDir)
-	if err := os.MkdirAll(filepath.Join(unitDir, "systemd", "user"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	other := t.TempDir()
-	unit := filepath.Join(unitDir, "systemd", "user", "friendsnet-provider.service")
-	content := "[Unit]\nDescription=other\n\n[Service]\nExecStart=/usr/local/bin/fnd serve --dir " + other + "\n"
-	if err := os.WriteFile(unit, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	var out, errOut bytes.Buffer
-	dir := t.TempDir()
-	err := runInit([]string{"--dir", dir, "--password", "password123", "--yes", "--service"}, strings.NewReader(""), &out, &errOut)
-	if err == nil {
-		t.Fatal("service install overwrote a unit serving another directory")
-	}
-	if !strings.Contains(err.Error(), "already serves") {
-		t.Fatalf("unexpected collision error: %v", err)
-	}
-	if provider.Exists(dir) {
-		t.Fatal("collision created provider state before failing")
 	}
 }
 

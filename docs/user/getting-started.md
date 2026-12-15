@@ -14,10 +14,22 @@ the detail.
 - **Device (`fn`)** — each Linux machine that joins. The only privileged
   component.
 
-## 2. Install the binaries
+## 2. Install the components
 
-Build with `make build`, or use the release tarballs and `deploy/install.sh`.
-Installation details are in [../units/fnd/setup.md](../units/fnd/setup.md),
+Extract the release bundle and select the components you need:
+
+```bash
+tar xzf friendsnet-linux-amd64.tar.gz
+cd friendsnet-linux-amd64
+./install.sh fnd fnl    # unprivileged user services, enabled but not started
+./install.sh fn         # device agent; asks for sudo only for the system phase
+```
+
+`install.sh` with no arguments on a terminal offers a component picker, and
+positional names or `--components` work in scripts. The bundle contains the
+binaries, the installer, and the systemd unit templates; no source checkout is
+required. Installation details are in
+[../units/fnd/setup.md](../units/fnd/setup.md),
 [../units/fnl/setup.md](../units/fnl/setup.md), and
 [../units/fn/setup.md](../units/fn/setup.md).
 
@@ -28,7 +40,13 @@ fnd init
 ```
 
 Save the provider ID, control-plane fingerprint, admin password, and TOTP secret.
-The provider is then reachable only at its loopback console. See
+Then start the installed user unit:
+
+```bash
+systemctl --user start friendsnet-provider.service
+```
+
+The provider is reachable only at its loopback console. See
 [../units/fnd/setup.md](../units/fnd/setup.md).
 
 ## 4. Create a network
@@ -47,10 +65,14 @@ addressing rules are in
 On the public host:
 
 ```bash
-fnl init --public-host lh1.example.net
-fnl serve
+# config.json in ~/.local/share/friendsnet/lighthouse:
+# {"public_host": "lh1.example.net"}
+systemctl --user start friendsnet-lighthouse-lh1
 fnl claim code
 ```
+
+The first `fnl serve` creates `state.json` from the hand-written config; there is
+no separate initialization command.
 
 On the provider:
 
@@ -79,7 +101,7 @@ out of logs and chat history. Format and semantics are in
 sudo fn join 'friendsnet://join#...'
 # or non-interactively, with both pins:
 sudo fn join "$URL" --yes --expected-cp sha256:... --expected-ca ...
-sudo systemctl enable --now friendsnet-agent
+sudo systemctl start friendsnet-agent
 sudo systemctl enable --now friendsnet-nebula@<provider>-<network>
 ```
 

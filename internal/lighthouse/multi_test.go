@@ -71,7 +71,7 @@ func TestUDPPortAllocationAndExhaustion(t *testing.T) {
 	dir := t.TempDir()
 	p := freePort(t)
 	base := contiguousFreePorts(t, 2)
-	if _, err := Init(InitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
+	if _, err := initTestState(testInitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
 		ClaimAddr: fmt.Sprintf("127.0.0.1:%d", p), AdminAddr: fmt.Sprintf("127.0.0.1:%d", freePort(t)),
 		TransferPortStart: base, TransferPortEnd: base + 1, UDPPortStart: 7001, UDPPortEnd: 7001}); err != nil {
 		t.Fatal(err)
@@ -164,7 +164,7 @@ func TestRunRestoresEveryBinding(t *testing.T) {
 	dir := t.TempDir()
 	base := contiguousFreePorts(t, 2)
 	p := freePort(t)
-	if _, err := Init(InitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
+	if _, err := initTestState(testInitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
 		ClaimAddr: fmt.Sprintf("127.0.0.1:%d", p), AdminAddr: fmt.Sprintf("127.0.0.1:%d", freePort(t)),
 		TransferPortStart: base, TransferPortEnd: base + 1, UDPPortStart: 7101, UDPPortEnd: 7102}); err != nil {
 		t.Fatal(err)
@@ -200,7 +200,7 @@ func TestOneBindingFailureDoesNotBlockTheRest(t *testing.T) {
 	dir := t.TempDir()
 	base := contiguousFreePorts(t, 2)
 	p := freePort(t)
-	if _, err := Init(InitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
+	if _, err := initTestState(testInitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
 		ClaimAddr: fmt.Sprintf("127.0.0.1:%d", p), AdminAddr: fmt.Sprintf("127.0.0.1:%d", freePort(t)),
 		TransferPortStart: base, TransferPortEnd: base + 1, UDPPortStart: 7201, UDPPortEnd: 7202}); err != nil {
 		t.Fatal(err)
@@ -240,7 +240,7 @@ func TestRevokeOneBindingLeavesTheOther(t *testing.T) {
 	dir := t.TempDir()
 	base := contiguousFreePorts(t, 2)
 	p := freePort(t)
-	if _, err := Init(InitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
+	if _, err := initTestState(testInitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
 		ClaimAddr: fmt.Sprintf("127.0.0.1:%d", p), AdminAddr: fmt.Sprintf("127.0.0.1:%d", freePort(t)),
 		TransferPortStart: base, TransferPortEnd: base + 1, UDPPortStart: 7301, UDPPortEnd: 7302}); err != nil {
 		t.Fatal(err)
@@ -438,7 +438,7 @@ func initDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	p := freePort(t)
-	if _, err := Init(InitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
+	if _, err := initTestState(testInitOptions{Dir: dir, Name: "lh", PublicHost: "127.0.0.1", ClaimPort: p,
 		ClaimAddr: fmt.Sprintf("127.0.0.1:%d", p), AdminAddr: fmt.Sprintf("127.0.0.1:%d", freePort(t)),
 		UDPPortStart: 7401, UDPPortEnd: 7402}); err != nil {
 		t.Fatal(err)
