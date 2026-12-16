@@ -40,6 +40,25 @@ recorded revision does not advance, so the next pass retries.
   ordinary renewal reloads.
 - The agent never requests renewal and never contacts the provider.
 
+## Configuration and concurrent updates
+
+`Agent.Open` loads or creates `config.json` under the same config lock, so a
+concurrent first open cannot overwrite a CLI or daemon update. Every pass
+reloads `config.json` from disk at start, so memberships, providers, and
+guardrails added by a CLI command are used immediately. The daemon does not save
+that startup snapshot: at the end of the pass it takes the config lock and
+merges its observations into the freshest on-disk config instead.
+
+- Membership revision-bound fields (revision, certificate fingerprint and
+  expiry, groups, overlay IPs, host identity, and last known state) are copied
+  only when the observed revision is at least the stored revision.
+- Non-revision observations (transfer endpoint, instance state, last handshake)
+  are updated for memberships still present.
+- A membership removed during the pass is never recreated, and a provider
+  endpoint refresh applies only while the provider record still exists.
+- A reload or merge failure is reported in the sync result; the on-disk file
+  remains whatever the last atomic write produced.
+
 ## Offline behavior
 
 When every endpoint is unreachable, the instance keeps its last configuration and

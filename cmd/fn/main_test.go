@@ -558,6 +558,180 @@ func TestExposeLifecycle(t *testing.T) {
 	}
 }
 
+func writeSwapConfigScript(t *testing.T, script, from, to string) {
+	t.Helper()
+	body := "#!/bin/sh\ncp '" + from + "' '" + to + "'\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExposeCommandsMergeWithConcurrentConfigChanges(t *testing.T) {
+	scriptDir := t.TempDir()
+	scriptPath := filepath.Join(scriptDir, "swap-config.sh")
+	concurrentPath := filepath.Join(scriptDir, "concurrent.json")
+	dir := seedAgent(t, func(a *agent.Agent) {
+		a.Cfg.Guardrails.ConfigTestPath = "no-such-nebula-configtest-binary"
+		a.Cfg.Guardrails.ReloadCommand = scriptPath
+		a.Cfg.Guardrails.RestartCommand = "true %s"
+		a.Cfg.Guardrails.EnableCommand = "true %s"
+		a.Cfg.Guardrails.DisableCommand = "true %s"
+		a.Cfg.Guardrails.StatusCommand = "echo active"
+	})
+	concurrent, err := agentconfig.Load(agentconfig.DefaultPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	concurrent.Guardrails.AllowedPorts = []int{80, 443}
+	concurrent.UpsertProvider(agentconfig.Provider{ID: "q", Name: "Bob", NetworkID: "m", NetworkName: "lab"})
+	concurrent.UpsertMembership(agentconfig.Membership{
+		Key: agentconfig.MembershipKey("q", "m"), ProviderID: "q", NetworkID: "m",
+		NetworkName: "lab", TUN: "fn2", Service: "svc-q",
+	})
+	if err := concurrent.Save(concurrentPath); err != nil {
+		t.Fatal(err)
+	}
+	writeSwapConfigScript(t, scriptPath, concurrentPath, agentconfig.DefaultPath(dir))
+
+	out, err := runCaptured(t, []string{"expose", "add", "--network", "family", "--service", "ssh",
+		"--port", "22", "--allow", "friends", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "exposure added and applied") {
+		t.Fatalf("expose add output: %q", out)
+	}
+	loaded, err := agentconfig.Load(agentconfig.DefaultPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loaded.FindMembership("p", "n"); !ok {
+		t.Fatal("target membership was lost by expose add")
+	}
+	if _, ok := loaded.FindMembership("q", "m"); !ok {
+		t.Fatal("membership added concurrently was overwritten by expose add")
+	}
+	if _, ok := loaded.FindProvider("q", "m"); !ok {
+		t.Fatal("provider added concurrently was overwritten by expose add")
+	}
+	if len(loaded.Guardrails.AllowedPorts) != 2 || loaded.Guardrails.AllowedPorts[0] != 80 {
+		t.Fatalf("concurrent guardrail change lost by expose add: %v", loaded.Guardrails.AllowedPorts)
+	}
+
+	// Prepare a second concurrent change for rm, triggering it during Apply.
+	concurrent, err = agentconfig.Load(agentconfig.DefaultPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	concurrent.Guardrails.DeniedPorts = []int{25}
+	concurrent.UpsertProvider(agentconfig.Provider{ID: "z", Name: "Carol", NetworkID: "k", NetworkName: "ops"})
+	concurrent.UpsertMembership(agentconfig.Membership{
+		Key: agentconfig.MembershipKey("z", "k"), ProviderID: "z", NetworkID: "k",
+		NetworkName: "ops", TUN: "fn3", Service: "svc-z",
+	})
+	if err := concurrent.Save(concurrentPath); err != nil {
+		t.Fatal(err)
+	}
+	writeSwapConfigScript(t, scriptPath, concurrentPath, agentconfig.DefaultPath(dir))
+
+	out, err = runCaptured(t, []string{"expose", "rm", "--network", "family", "--service", "ssh", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "removed 1 exposure(s)") {
+		t.Fatalf("expose rm output: %q", out)
+	}
+	loaded, err = agentconfig.Load(agentconfig.DefaultPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loaded.FindMembership("p", "n"); !ok {
+		t.Fatal("target membership was lost by expose rm")
+	}
+	if _, ok := loaded.FindMembership("z", "k"); !ok {
+		t.Fatal("membership added concurrently was overwritten by expose rm")
+	}
+	if _, ok := loaded.FindProvider("z", "k"); !ok {
+		t.Fatal("provider added concurrently was overwritten by expose rm")
+	}
+	if len(loaded.Guardrails.DeniedPorts) != 1 || loaded.Guardrails.DeniedPorts[0] != 25 {
+		t.Fatalf("concurrent guardrail change lost by expose rm: %v", loaded.Guardrails.DeniedPorts)
+	}
+}
+
+func TestConcurrentExposeAddsPreserveBothMemberships(t *testing.T) {
+	dir := seedAgent(t, func(a *agent.Agent) {
+		a.Cfg.Guardrails.ConfigTestPath = "no-such-nebula-configtest-binary"
+		a.Cfg.Guardrails.ReloadCommand = "true %s"
+		a.Cfg.Guardrails.RestartCommand = "true %s"
+		a.Cfg.Guardrails.EnableCommand = "true %s"
+		a.Cfg.Guardrails.DisableCommand = "true %s"
+		a.Cfg.Guardrails.StatusCommand = "echo active"
+		lab := cliState()
+		lab.NetworkID = "n2"
+		lab.NetworkName = "lab"
+		lab.AllowedCIDRs = []string{"fd12:3456:789b::/64"}
+		lab.Membership.OverlayIPs = []string{"fd12:3456:789b::5/128"}
+		lab.Lighthouses = []apiv1.Lighthouse{{ID: "lh2", OverlayIPs: []string{"fd12:3456:789b::1/128"}, Underlay: "lh.example:4242"}}
+		lab.TransferEndpoints = []apiv1.TransferEndpoint{{LighthouseID: "lh2", Address: "lh.example:20002"}}
+		if _, err := a.Keys.MembershipKey("p-n2"); err != nil {
+			t.Fatal(err)
+		}
+		a.Cfg.Memberships = append(a.Cfg.Memberships, agentconfig.Membership{
+			Key: "p-n2", ProviderID: "p", NetworkID: "n2", NetworkName: "lab",
+			HostName: "desktop", TUN: "fn1", Service: "friendsnet-nebula@p-n2.service",
+			Revision: lab.Revision, OverlayIPs: lab.Membership.OverlayIPs, Groups: lab.Membership.Groups,
+			State: lab,
+		})
+		a.Cfg.Providers = append(a.Cfg.Providers, agentconfig.Provider{
+			ID: "p", Name: "Alice", NetworkID: "n2", NetworkName: "lab",
+			ControlPlaneFingerprint: "sha256:cp", CAFingerprint: "sha256:ca",
+			TransferEndpoints: lab.TransferEndpoints,
+		})
+	})
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	go func() {
+		<-start
+		errs <- run([]string{"expose", "add", "--network", "family", "--service", "ssh",
+			"--port", "22", "--allow", "friends", "--dir", dir})
+	}()
+	go func() {
+		<-start
+		errs <- run([]string{"expose", "add", "--network", "lab", "--service", "web",
+			"--port", "80", "--allow", "friends", "--dir", dir})
+	}()
+	close(start)
+	for i := 0; i < 2; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent expose add failed: %v", err)
+		}
+	}
+	e, err := agent.LoadExposure(agentconfig.ExposurePath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, x := range e.Expose {
+		seen[x.Network+"/"+x.Service] = true
+	}
+	for _, want := range []string{"family/ssh", "lab/web"} {
+		if !seen[want] {
+			t.Fatalf("concurrent addition %s was lost: %+v", want, e.Expose)
+		}
+	}
+	loaded, err := agentconfig.Load(agentconfig.DefaultPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Memberships) != 2 {
+		t.Fatalf("memberships after concurrent expose = %+v", loaded.Memberships)
+	}
+	if _, ok := loaded.FindProvider("p", "n2"); !ok {
+		t.Fatal("concurrent expose lost the second provider record")
+	}
+}
+
 func TestNextDaemonWait(t *testing.T) {
 	interval := 60 * time.Second
 	cases := []struct {

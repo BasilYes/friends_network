@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"gopkg.in/yaml.v3"
 
@@ -31,7 +33,8 @@ func LoadExposure(path string) (*agentconfig.Exposure, error) {
 	return &e, nil
 }
 
-// SaveExposure writes expose.yaml atomically.
+// SaveExposure writes expose.yaml atomically without taking expose.lock. It is
+// for tests and one-shot fixture setup; production paths use UpdateExposure.
 func SaveExposure(path string, e *agentconfig.Exposure) error {
 	agentconfig.SortExposure(e.Expose)
 	b, err := yaml.Marshal(e)
@@ -39,6 +42,62 @@ func SaveExposure(path string, e *agentconfig.Exposure) error {
 		return err
 	}
 	return writeFileAtomic(path, b, 0o600)
+}
+
+func exposureLockPath(path string) string {
+	return filepath.Join(filepath.Dir(path), "expose.lock")
+}
+
+func withExposureLock(path string, fn func() error) error {
+	lockPath := exposureLockPath(path)
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("open exposure lock: %w", err)
+	}
+	defer lock.Close()
+	for {
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		return fmt.Errorf("lock %s: %w", lockPath, err)
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
+	return fn()
+}
+
+// UpdateExposure reloads expose.yaml, applies mutate while holding an exclusive
+// advisory lock on <dir>/expose.lock, and saves it atomically. The lock file is
+// created lazily in the same directory as expose.yaml.
+func UpdateExposure(path string, mutate func(*agentconfig.Exposure) error) (*agentconfig.Exposure, error) {
+	if mutate == nil {
+		return nil, fmt.Errorf("exposure update requires a mutation")
+	}
+	var out *agentconfig.Exposure
+	err := withExposureLock(path, func() error {
+		e, err := LoadExposure(path)
+		if err != nil {
+			return err
+		}
+		if err := mutate(e); err != nil {
+			return err
+		}
+		if err := SaveExposure(path, e); err != nil {
+			return err
+		}
+		out = e
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ValidateExposure validates entries using the provider's group catalog and
@@ -96,34 +155,34 @@ func ValidateExposure(e *agentconfig.Exposure, state *apiv1.State, g agentconfig
 	return nil
 }
 
-// AddExposure appends an entry and saves it.
+// AddExposure appends an entry and saves it under the exposure lock.
 func AddExposure(path string, entry agentconfig.ExposeEntry) error {
-	e, err := LoadExposure(path)
-	if err != nil {
-		return err
-	}
-	e.Expose = append(e.Expose, entry)
-	return SaveExposure(path, e)
+	_, err := UpdateExposure(path, func(e *agentconfig.Exposure) error {
+		e.Expose = append(e.Expose, entry)
+		return nil
+	})
+	return err
 }
 
-// RemoveExposure removes entries matching network and service (or port).
+// RemoveExposure removes entries matching network and service (or port) under
+// the exposure lock.
 func RemoveExposure(path, network, service string, port int) (int, error) {
-	e, err := LoadExposure(path)
-	if err != nil {
-		return 0, err
-	}
-	out := e.Expose[:0]
 	removed := 0
-	for _, x := range e.Expose {
-		match := x.Network == network && ((service != "" && x.Service == service) || (service == "" && port == x.Port))
-		if match {
-			removed++
-			continue
+	_, err := UpdateExposure(path, func(e *agentconfig.Exposure) error {
+		out := e.Expose[:0]
+		removed = 0
+		for _, x := range e.Expose {
+			match := x.Network == network && ((service != "" && x.Service == service) || (service == "" && port == x.Port))
+			if match {
+				removed++
+				continue
+			}
+			out = append(out, x)
 		}
-		out = append(out, x)
-	}
-	e.Expose = out
-	return removed, SaveExposure(path, e)
+		e.Expose = out
+		return nil
+	})
+	return removed, err
 }
 
 // ExposureForState returns entries scoped to one membership.

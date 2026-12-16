@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"runtime"
@@ -12,6 +13,8 @@ import (
 	"github.com/basilyes/friends_network/internal/invite"
 	"github.com/basilyes/friends_network/internal/version"
 )
+
+var errTUNTaken = errors.New("membership tun already in use")
 
 // JoinPreview is shown before an interactive enrollment and again after the
 // provider has assigned addresses and groups.
@@ -86,6 +89,9 @@ func (a *Agent) Join(ctx context.Context, link string, opts JoinOptions) (*JoinR
 	if opts.Name != "" {
 		inv.ProposedName = opts.Name
 	}
+	if err := a.reloadConfig(); err != nil {
+		return nil, err
+	}
 	if _, ok := a.Cfg.FindMembership(inv.ProviderID, inv.NetworkID); ok {
 		return nil, fmt.Errorf("this device already has a membership in %s/%s", inv.ProviderName, inv.NetworkName)
 	}
@@ -124,7 +130,10 @@ func (a *Agent) Join(ctx context.Context, link string, opts JoinOptions) (*JoinR
 	if err := ValidateState(state, inv.ProviderID, inv.NetworkID); err != nil {
 		return nil, err
 	}
-	if conflicts := a.membershipConflicts(state, key); len(conflicts) > 0 {
+	if err := a.reloadConfig(); err != nil {
+		return nil, err
+	}
+	if conflicts := membershipConflicts(a.Cfg, state, key); len(conflicts) > 0 {
 		return nil, fmt.Errorf("membership conflicts with existing configuration: %s", formatConflicts(conflicts))
 	}
 	if opts.OnEnrolled != nil {
@@ -135,25 +144,57 @@ func (a *Agent) Join(ctx context.Context, link string, opts JoinOptions) (*JoinR
 			HostName: state.Membership.HostName, Addresses: state.Membership.OverlayIPs, Groups: state.Membership.Groups,
 		})
 	}
-	m := agentconfig.Membership{
-		Key: key, ProviderID: inv.ProviderID, NetworkID: inv.NetworkID, NetworkName: inv.NetworkName,
-		HostID: state.Membership.HostID, HostName: state.Membership.HostName,
-		TUN: a.Cfg.NextTUN(), Service: InstanceName(inv.ProviderID, inv.NetworkID),
-		TransferEndpoint: client.UsedEndpoint,
-		ExposureHints:    inv.ExposureHints,
-	}
 	provider := agentconfig.Provider{
 		ID: inv.ProviderID, Name: inv.ProviderName, NetworkID: inv.NetworkID,
 		NetworkName: inv.NetworkName, ControlPlaneFingerprint: inv.ControlPlaneFingerprint,
 		ControlPlanePublicKey: inv.ControlPlanePublicKey,
 		CAFingerprint:         inv.CAFingerprint, TransferEndpoints: state.TransferEndpoints,
 	}
-	if err := a.Apply(ctx, provider, &m, state); err != nil {
-		return nil, err
+	base := agentconfig.Membership{
+		Key: key, ProviderID: inv.ProviderID, NetworkID: inv.NetworkID, NetworkName: inv.NetworkName,
+		HostID: state.Membership.HostID, HostName: state.Membership.HostName,
+		Service:          InstanceName(inv.ProviderID, inv.NetworkID),
+		TransferEndpoint: client.UsedEndpoint,
+		ExposureHints:    inv.ExposureHints,
 	}
-	a.Cfg.UpsertProvider(provider)
-	a.Cfg.UpsertMembership(m)
-	if err := a.Save(); err != nil {
+	var m agentconfig.Membership
+	for {
+		if err := a.reloadConfig(); err != nil {
+			return nil, err
+		}
+		if _, ok := a.Cfg.FindMembership(provider.ID, provider.NetworkID); ok {
+			return nil, fmt.Errorf("this device already has a membership in %s/%s", inv.ProviderName, inv.NetworkName)
+		}
+		if conflicts := membershipConflicts(a.Cfg, state, key); len(conflicts) > 0 {
+			return nil, fmt.Errorf("membership conflicts with existing configuration: %s", formatConflicts(conflicts))
+		}
+		m = base
+		m.TUN = a.Cfg.NextTUN()
+		if err := a.Apply(ctx, provider, &m, state); err != nil {
+			return nil, err
+		}
+		err := a.updateConfig(func(cfg *agentconfig.Config) error {
+			if _, ok := cfg.FindMembership(provider.ID, provider.NetworkID); ok {
+				return fmt.Errorf("this device already has a membership in %s/%s", inv.ProviderName, inv.NetworkName)
+			}
+			if conflicts := membershipConflicts(cfg, state, key); len(conflicts) > 0 {
+				return fmt.Errorf("membership conflicts with existing configuration: %s", formatConflicts(conflicts))
+			}
+			for _, other := range cfg.Memberships {
+				if other.Key != key && other.TUN != "" && other.TUN == m.TUN {
+					return errTUNTaken
+				}
+			}
+			cfg.UpsertProvider(provider)
+			cfg.UpsertMembership(m)
+			return nil
+		})
+		if err == nil {
+			break
+		}
+		if errors.Is(err, errTUNTaken) {
+			continue
+		}
 		return nil, err
 	}
 	return &JoinResult{State: state, Membership: m, Provider: provider, Endpoint: client.UsedEndpoint}, nil
@@ -161,9 +202,9 @@ func (a *Agent) Join(ctx context.Context, link string, opts JoinOptions) (*JoinR
 
 func arch() string { return runtime.GOARCH }
 
-func (a *Agent) membershipConflicts(state *apiv1.State, selfKey string) []Conflict {
+func membershipConflicts(cfg *agentconfig.Config, state *apiv1.State, selfKey string) []Conflict {
 	others := map[string][]netip.Prefix{}
-	for _, m := range a.Cfg.Memberships {
+	for _, m := range cfg.Memberships {
 		if m.Key == selfKey || m.State == nil {
 			continue
 		}

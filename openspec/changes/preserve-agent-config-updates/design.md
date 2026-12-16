@@ -41,10 +41,16 @@ See `proposal.md` — Why. The existing constraints that shape the approach:
 - **Advisory `flock` on `<agent-dir>/config.lock` via `agentconfig.Update`.**
   Add a helper that opens/creates the lock file (`0600`), takes `LOCK_EX`,
   loads or creates the config, runs a mutation callback, saves atomically, and
-  returns the saved config. Readers stay lock-free because writes are atomic
-  renames. Rejected alternatives: trusting atomic rename alone (prevents
-  corruption but not lost updates), `O_EXCL` lock files (stale locks after a
-  crash), or a database (unnecessary for one JSON document).
+  returns the saved config. `LoadOrCreate` (used by `Agent.Open`) shares the
+  same locked wrapper and an internal unlocked helper with `Update`, so a
+  concurrent first open cannot overwrite an update. Plain reads stay lock-free
+  because writes are atomic renames, while `Agent.Open` takes the lock to
+  load-or-create. Rejected alternatives: trusting atomic
+  rename alone (prevents corruption but not lost updates), `O_EXCL` lock files
+  (stale locks after a crash), or a database (unnecessary for one JSON
+  document). The exported `Config.Save` and `Agent.Save` helpers are documented
+  unlocked snapshot writers for tests only and are not called by production
+  paths.
 - **Daemon pass: fresh snapshot read, locked merge write.** `Agent.Sync` reloads
   the config from disk at pass start so memberships, providers, and guardrails
   added by CLI are used in that pass. It operates on the snapshot while doing
@@ -65,6 +71,19 @@ See `proposal.md` — Why. The existing constraints that shape the approach:
   merges the updated membership observations by key into a freshly loaded config.
   `Agent.Save` remains as a snapshot writer for test seeding, but production
   paths stop calling it.
+- **`expose.yaml` uses the same locked reload-modify-save pattern.**
+  `UpdateExposure` serializes writes on `<agent-dir>/expose.lock`, reloads the
+  latest YAML document, mutates, validates as needed, and saves atomically.
+  `AddExposure`, `RemoveExposure`, and the CLI `expose add/rm` paths use it so
+  concurrent additions for different memberships both survive.
+- **TUN names are unique and allocated against fresh config.**
+  `agentconfig.Validate` rejects duplicate non-empty TUN names. `Join` reloads
+  the config before applying and validates duplicates and prefix conflicts
+  against the fresh config, then persists under the config lock. If another join
+  claimed the chosen TUN in the meantime, the locked update returns a retry
+  signal, and `Join` allocates the next free TUN from the fresh config and
+  re-applies/re-renders before persisting, without failing after consuming the
+  invite or sharing a TUN.
 - **Surface persistence errors instead of ignoring them.** A pass-start reload
   failure or final locked merge failure is reported as a sync error result
   rather than silently discarded; on-disk config remains whatever the last
@@ -72,7 +91,9 @@ See `proposal.md` — Why. The existing constraints that shape the approach:
 - **Tests must cross the real process boundary.** Existing tests that seed
   `a.Cfg` in memory and immediately call `a.Sync` are updated to save first.
   New regression tests cover stale-daemon preservation, concurrent join/leave,
-  leave during an in-flight pass, revision monotonicity, and the lock helper.
+  leave during an in-flight pass, revision monotonicity, the lock helper,
+  concurrent first-open against `Update`, concurrent `expose.yaml` additions,
+  and concurrent joins allocating distinct TUNs.
 - **Patch version bump.** This is a behavioral fix with no new capability:
   `VERSION` moves `2.1.0` -> `2.1.1`.
 
@@ -88,13 +109,19 @@ See `proposal.md` — Why. The existing constraints that shape the approach:
 - [Reloading at pass start means embedded/test callers must persist before
   calling `Sync`] -> Tests are updated; real daemon and CLI already operate
   through disk.
-- [Lock file persistence] -> `config.lock` is a harmless empty file; it is
-  documented in the state layout and ignored by loading.
+- [Lock file persistence] -> `config.lock` and `expose.lock` are harmless empty
+  files; both are documented in the state layout and ignored by loading.
+- [Concurrent joins can re-apply before persisting] -> When a TUN collision is
+  detected under the lock, the join renders and applies again with the next free
+  TUN; this avoids failing after enrollment and keeps TUN allocation unique.
 
 ## Migration Plan
 
 No data migration: `config.json` keeps its schema and existing installs load
-unchanged. The lock file is created lazily on the next write. Upgrade by
-replacing the binary and restarting `friendsnet-agent`; rollback restores the
-previous binary, which ignores `config.lock` and still reads the same config
-(though the old race returns).
+unchanged. The lock files are created lazily on the first locked open or update:
+`config.lock` is created by any `Agent.Open` (`LoadOrCreate` locks even when
+only reading an existing config), and `expose.lock` is created by the first
+exposure update. Upgrade by replacing the binary and restarting
+`friendsnet-agent`; rollback restores the previous binary, which ignores both
+`config.lock` and `expose.lock` and still reads the same config (though the old
+race returns).

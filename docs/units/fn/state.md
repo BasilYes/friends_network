@@ -10,7 +10,9 @@ With the default installed layout, `FN_DIR=/var/lib/friendsnet/agent`:
 | Path | Mode | Contents |
 | --- | --- | --- |
 | `config.json` | `0600` | Providers, memberships, guardrails, and each membership's last known state. |
+| `config.lock` | `0600` | Empty advisory `flock` file serializing `config.json` updates; created lazily on the first locked open or update and ignored by older binaries. |
 | `expose.yaml` | `0600` | Device-owned exposure policy. |
+| `expose.lock` | `0600` | Empty advisory `flock` file serializing `expose.yaml` updates; created lazily on the first exposure update and ignored by older binaries. |
 | `keys/device.key` | `0600` | PEM PKCS#8 Ed25519 device key used to sign host preambles. |
 | `memberships/<provider>-<network>/nebula.key` | `0600` | PEM Nebula X25519 private key for one membership. |
 | `memberships/<provider>-<network>/nebula.pub` | `0600` | Matching PEM public key. |
@@ -45,7 +47,24 @@ during apply.
   [setup.md](setup.md#guardrails).
 
 Provider records and memberships are keyed by the provider/network pair. The
-first free `fnN` TUN name is assigned at join; memberships never share one.
+first free `fnN` TUN name is assigned at join; memberships never share one, and
+config validation rejects duplicate non-empty TUN names. Join allocates the TUN
+and rechecks conflicts and duplicates against the latest on-disk config under
+the config lock, re-rendering with the next free TUN if a concurrent join
+claimed it.
+
+Production writes to `config.json` take an exclusive advisory `flock` on
+`<agent-dir>/config.lock`, reload the latest on-disk document, apply the
+mutation, and save atomically. `Agent.Open` also loads or creates the config
+under the config lock (creating `config.lock` even when only reading an existing
+directory), and concurrent CLI commands and the running daemon therefore merge
+into the freshest configuration instead of overwriting each other. Production
+writes to `expose.yaml` use the same locked reload-modify-save pattern with
+`<agent-dir>/expose.lock`, so concurrent `fn expose add/rm` commands preserve
+each other's entries. Plain reads that do not create files stay unlocked
+because saves are atomic renames. The exported `Config.Save` and `Agent.Save`
+helpers are unlocked snapshot writers for tests and fixture setup only, never
+production paths.
 
 ## Key handling
 

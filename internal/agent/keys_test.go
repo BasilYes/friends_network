@@ -8,10 +8,13 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/basilyes/friends_network/internal/agentconfig"
 )
 
 func writeDeviceKeyFile(t *testing.T, dir string, b []byte) {
@@ -84,6 +87,44 @@ func TestDevicePublicKeyBase64MatchesDeviceKey(t *testing.T) {
 	writeDeviceKeyFile(t, bad.Dir, []byte("junk"))
 	if _, err := bad.DevicePublicKeyBase64(); err == nil {
 		t.Fatal("corrupt device key produced a public key")
+	}
+}
+
+func TestOpenConcurrentWithUpdatePreservesMembership(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 20; i++ {
+		dir := filepath.Join(root, fmt.Sprintf("run-%d", i))
+		start := make(chan struct{})
+		errs := make(chan error, 2)
+		go func() {
+			<-start
+			_, err := Open(dir)
+			errs <- err
+		}()
+		go func() {
+			<-start
+			_, err := agentconfig.Update(agentconfig.DefaultPath(dir), func(c *agentconfig.Config) error {
+				c.UpsertMembership(agentconfig.Membership{
+					Key: agentconfig.MembershipKey("p", "n"), ProviderID: "p", NetworkID: "n",
+					NetworkName: "family", TUN: "fn0", Service: "svc",
+				})
+				return nil
+			})
+			errs <- err
+		}()
+		close(start)
+		for j := 0; j < 2; j++ {
+			if err := <-errs; err != nil {
+				t.Fatalf("iteration %d: %v", i, err)
+			}
+		}
+		loaded, err := agentconfig.Load(agentconfig.DefaultPath(dir))
+		if err != nil {
+			t.Fatalf("iteration %d load: %v", i, err)
+		}
+		if _, ok := loaded.FindMembership("p", "n"); !ok {
+			t.Fatalf("iteration %d: concurrent first-open lost membership", i)
+		}
 	}
 }
 

@@ -361,23 +361,18 @@ func cmdExpose(args []string) error {
 		if err != nil {
 			return err
 		}
-		e, err := agent.LoadExposure(agentconfig.ExposurePath(a.Dir))
-		if err != nil {
-			return err
-		}
 		entry := agentconfig.ExposeEntry{Network: *network, Service: *service, Port: *port, Proto: *proto, Allow: split(*allow)}
-		e.Expose = append(e.Expose, entry)
-		if err := agent.ValidateExposure(e, st, a.Cfg.Guardrails); err != nil {
-			return err
-		}
-		if err := agent.SaveExposure(agentconfig.ExposurePath(a.Dir), e); err != nil {
+		if _, err := agent.UpdateExposure(agentconfig.ExposurePath(a.Dir), func(e *agentconfig.Exposure) error {
+			e.Expose = append(e.Expose, entry)
+			return agent.ValidateExposure(e, st, a.Cfg.Guardrails)
+		}); err != nil {
 			return err
 		}
 		p, _ := a.Cfg.FindProvider(m.ProviderID, m.NetworkID)
 		if err := a.Apply(context.Background(), *p, m, st); err != nil {
 			return err
 		}
-		if err := a.Save(); err != nil {
+		if err := a.MergeMembership(*m); err != nil {
 			return err
 		}
 		fmt.Println("exposure added and applied")
@@ -423,7 +418,9 @@ func cmdExpose(args []string) error {
 			if err := a.Apply(context.Background(), *p, m, st); err != nil {
 				return err
 			}
-			_ = a.Save()
+			if err := a.MergeMembership(*m); err != nil {
+				return err
+			}
 		}
 		fmt.Printf("removed %d exposure(s)\n", n)
 		return nil

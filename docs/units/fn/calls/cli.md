@@ -12,6 +12,15 @@ The default directory is `$FN_DIR` or `./data/fn`; every command accepts
 `--dir DIR`. The installed system unit runs with `--dir /var/lib/friendsnet/agent`.
 Errors print `fn: <error>` to stderr and exit `1`.
 
+Configuration changes (`join`, `leave`, `expose add`, and `expose rm`) reload
+and merge into the latest files under advisory locks: `config.lock` for
+`config.json` and `expose.lock` for `expose.yaml`. `join` allocates the TUN and
+rechecks conflicts and duplicates against the fresh config under the config
+lock, retrying the render with the next free TUN if a concurrent join claimed
+it. This lets CLI commands coexist with a running `fn daemon`. Nebula
+configuration rendering, file swaps, and service reload/restart operations stay
+per-command and are not serialized across processes.
+
 ## `fn join`
 
 ```bash
@@ -75,9 +84,11 @@ Reaches the network: yes, transfer endpoints only.
 fn daemon [--interval SECONDS]
 ```
 
-Runs `sync` for every membership on a loop, default 60 seconds. A pass where
-every membership is unreachable doubles the wait up to 15 minutes; any reachable
-membership resets it to the interval. It runs until interrupted.
+Runs `sync` for every membership on a loop, default 60 seconds. Each pass
+reloads the current on-disk configuration and merges its observations under the
+config lock, so CLI changes are picked up without overwriting each other. A
+pass where every membership is unreachable doubles the wait up to 15 minutes;
+any reachable membership resets it to the interval. It runs until interrupted.
 
 Reaches the network: yes, transfer endpoints only.
 
@@ -102,11 +113,12 @@ fn expose rm --network NET --service NAME
 fn expose rm --network NET --port N
 ```
 
-- `add` appends an entry to `expose.yaml`, validates it against the provider
-  group catalog, known hosts, and local port guardrails, saves it, and re-renders
-  only that membership.
+- `add` reloads the latest `expose.yaml` under `expose.lock`, appends an entry,
+  validates it against the provider group catalog, known hosts, and local port
+  guardrails, saves atomically, and re-renders only that membership.
 - `ls` prints network, service, port/protocol, and allow list.
-- `rm` removes matching entries and re-renders.
+- `rm` removes matching entries under the same lock and re-renders. Concurrent
+  additions for different memberships are preserved.
 
 Reaches the network: only the state already cached locally; exposure is
 device-owned and never asks the provider for permission. The format is in

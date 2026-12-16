@@ -29,22 +29,49 @@ type SyncResult struct {
 }
 
 // Sync reconciles every membership (or one when key is non-empty) from the
-// lighthouse cache. It never contacts the provider.
+// lighthouse cache. It never contacts the provider. The config is reloaded at
+// pass start and daemon observations are merged under the config lock.
 func (a *Agent) Sync(ctx context.Context, key string) []SyncResult {
+	if err := a.reloadConfig(); err != nil {
+		return []SyncResult{{Key: "config", Error: err.Error()}}
+	}
 	var out []SyncResult
+	observations := make([]membershipObservation, 0, len(a.Cfg.Memberships))
+	providers := map[string]providerObservation{}
 	for i := range a.Cfg.Memberships {
 		m := &a.Cfg.Memberships[i]
 		if key != "" && m.Key != key {
 			continue
 		}
-		res := a.syncOne(ctx, m)
+		obs := membershipObservation{}
+		res := a.syncOne(ctx, m, &obs, providers)
+		obs.membership = *m
+		observations = append(observations, obs)
 		out = append(out, res)
 	}
-	_ = a.Save()
+	if err := a.mergeSyncObservations(observations, providers); err != nil {
+		out = append(out, SyncResult{Key: "config", Error: err.Error()})
+	}
 	return out
 }
 
-func (a *Agent) syncOne(ctx context.Context, m *agentconfig.Membership) SyncResult {
+func (a *Agent) mergeSyncObservations(observations []membershipObservation, providers map[string]providerObservation) error {
+	err := a.updateConfig(func(cfg *agentconfig.Config) error {
+		for _, obs := range observations {
+			mergeMembershipObservation(cfg, obs)
+		}
+		for _, obs := range providers {
+			mergeProviderObservation(cfg, obs)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("merge config: %w", err)
+	}
+	return nil
+}
+
+func (a *Agent) syncOne(ctx context.Context, m *agentconfig.Membership, obs *membershipObservation, providers map[string]providerObservation) SyncResult {
 	res := SyncResult{Key: m.Key, Network: m.NetworkName, Revision: m.Revision}
 	p, ok := a.Cfg.FindProvider(m.ProviderID, m.NetworkID)
 	if !ok {
@@ -80,6 +107,7 @@ func (a *Agent) syncOne(ctx context.Context, m *agentconfig.Membership) SyncResu
 	}
 	res.Endpoint = client.UsedEndpoint
 	m.TransferEndpoint = client.UsedEndpoint
+	obs.transferEndpoint = true
 	if state.Revision > m.Revision {
 		if err := a.Apply(ctx, *p, m, state); err != nil {
 			res.Error = err.Error()
@@ -90,14 +118,20 @@ func (a *Agent) syncOne(ctx context.Context, m *agentconfig.Membership) SyncResu
 	}
 	// Persist any endpoint list changes from state.
 	if len(state.TransferEndpoints) > 0 {
-		p.TransferEndpoints = state.TransferEndpoints
+		endpoints := append([]apiv1.TransferEndpoint(nil), state.TransferEndpoints...)
+		p.TransferEndpoints = endpoints
 		a.Cfg.UpsertProvider(*p)
+		providers[agentconfig.MembershipKey(p.ID, p.NetworkID)] = providerObservation{
+			providerID: p.ID, networkID: p.NetworkID, endpoints: append([]apiv1.TransferEndpoint(nil), endpoints...),
+		}
 	}
 	// Health stays local: record the instance state and last handshake for
 	// `fn status`; nothing is sent to the provider.
 	m.InstanceState = a.instanceState(ctx, m)
+	obs.instanceState = true
 	if hs := a.observeHandshake(ctx, m); !hs.IsZero() {
 		m.LastHandshake = hs.UTC().Format(time.RFC3339)
+		obs.lastHandshake = true
 	}
 	return res
 }
@@ -277,6 +311,9 @@ func (a *Agent) ipForwardingEnabled() bool {
 
 // Leave removes one membership and its state, leaving others untouched.
 func (a *Agent) Leave(ctx context.Context, providerID, networkID string) error {
+	if err := a.reloadConfig(); err != nil {
+		return err
+	}
 	m, ok := a.Cfg.FindMembership(providerID, networkID)
 	if !ok {
 		return fmt.Errorf("membership %s/%s not found", providerID, networkID)
@@ -287,10 +324,12 @@ func (a *Agent) Leave(ctx context.Context, providerID, networkID string) error {
 	if err := os.RemoveAll(a.MembershipDir(*m)); err != nil {
 		return err
 	}
-	if !a.Cfg.RemoveMembership(providerID, networkID) {
-		return fmt.Errorf("membership not found")
-	}
-	return a.Save()
+	return a.updateConfig(func(cfg *agentconfig.Config) error {
+		if !cfg.RemoveMembership(providerID, networkID) {
+			return fmt.Errorf("membership not found")
+		}
+		return nil
+	})
 }
 
 // FindState locates a membership and its last known state by network name,

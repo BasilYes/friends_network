@@ -2,8 +2,10 @@ package agent
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/basilyes/friends_network/internal/agentconfig"
@@ -52,6 +54,57 @@ func TestRemoveExposureMatchesPortOrService(t *testing.T) {
 				t.Fatalf("%d entries left, want %d: %+v", len(e.Expose), tc.wantLeft, e.Expose)
 			}
 		})
+	}
+}
+
+func TestAddExposureConcurrentPreservesBoth(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "expose.yaml")
+	entries := []agentconfig.ExposeEntry{
+		{Network: "family", Service: "ssh", Port: 22, Proto: "tcp", Allow: []string{"friends"}},
+		{Network: "lab", Service: "web", Port: 80, Proto: "tcp", Allow: []string{"friends"}},
+	}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	errs := make(chan error, len(entries))
+	for _, entry := range entries {
+		wg.Add(1)
+		go func(entry agentconfig.ExposeEntry) {
+			defer wg.Done()
+			<-start
+			errs <- AddExposure(path, entry)
+		}(entry)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent exposure add failed: %v", err)
+		}
+	}
+	e, err := LoadExposure(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Expose) != 2 {
+		t.Fatalf("exposure entries = %+v, want both additions", e.Expose)
+	}
+	seen := map[string]bool{}
+	for _, x := range e.Expose {
+		seen[x.Network+"/"+x.Service] = true
+	}
+	for _, want := range []string{"family/ssh", "lab/web"} {
+		if !seen[want] {
+			t.Fatalf("concurrent addition %s was lost: %+v", want, e.Expose)
+		}
+	}
+	info, err := os.Stat(filepath.Join(dir, "expose.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expose.lock mode = %o", info.Mode().Perm())
 	}
 }
 

@@ -157,7 +157,9 @@ func Open(dir string) (*Agent, error) {
 	return a, nil
 }
 
-// Save persists the config.
+// Save writes the in-memory config snapshot without taking config.lock. It is
+// intended for tests and one-shot fixture seeding only; production paths must
+// use the locked update helpers so concurrent changes are preserved.
 func (a *Agent) Save() error { return a.Cfg.Save(agentconfig.DefaultPath(a.Dir)) }
 
 // MembershipDir returns the local directory for a membership.

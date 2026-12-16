@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/basilyes/friends_network/internal/apiv1"
 )
@@ -106,6 +107,61 @@ func DefaultPath(dir string) string { return filepath.Join(dir, "config.json") }
 // ExposurePath returns the default expose.yaml path under dir.
 func ExposurePath(dir string) string { return filepath.Join(dir, "expose.yaml") }
 
+func lockPath(path string) string { return filepath.Join(filepath.Dir(path), "config.lock") }
+
+// Update reloads the latest configuration, applies mutate while holding an
+// exclusive advisory lock on <dir>/config.lock, validates, and saves it
+// atomically. A missing config is created with defaults. The returned config
+// is the saved document.
+func Update(path string, mutate func(*Config) error) (*Config, error) {
+	if mutate == nil {
+		return nil, fmt.Errorf("config update requires a mutation")
+	}
+	var c *Config
+	if err := withConfigLock(path, func() error {
+		var err error
+		c, err = loadOrCreate(path)
+		if err != nil {
+			return err
+		}
+		if err := mutate(c); err != nil {
+			return err
+		}
+		if err := c.Validate(); err != nil {
+			return err
+		}
+		return c.save(path)
+	}); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func withConfigLock(path string, fn func() error) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(lockPath(path), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("open config lock: %w", err)
+	}
+	defer lock.Close()
+	if err := flock(lock, syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("lock %s: %w", lockPath(path), err)
+	}
+	defer func() { _ = flock(lock, syscall.LOCK_UN) }()
+	return fn()
+}
+
+func flock(f *os.File, how int) error {
+	for {
+		err := syscall.Flock(int(f.Fd()), how)
+		if !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
+}
+
 // Load reads and validates a config file. Missing files return fs.ErrNotExist.
 func Load(path string) (*Config, error) {
 	b, err := os.ReadFile(path)
@@ -123,9 +179,23 @@ func Load(path string) (*Config, error) {
 	return &c, nil
 }
 
-// LoadOrCreate loads a config, creating a default one when the file is
-// missing.
+// LoadOrCreate loads the latest config while holding the config lock,
+// creating a default one when the file is missing.
 func LoadOrCreate(path string) (*Config, error) {
+	var c *Config
+	err := withConfigLock(path, func() error {
+		var err error
+		c, err = loadOrCreate(path)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// loadOrCreate is the unlocked load-or-create used while holding config.lock.
+func loadOrCreate(path string) (*Config, error) {
 	c, err := Load(path)
 	if err == nil {
 		return c, nil
@@ -138,14 +208,19 @@ func LoadOrCreate(path string) (*Config, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	if err := c.Save(path); err != nil {
+	if err := c.save(path); err != nil {
 		return nil, err
 	}
 	return c, nil
 }
 
-// Save writes the config atomically with private permissions.
-func (c *Config) Save(path string) error {
+// Save writes this in-memory snapshot atomically with private permissions. It
+// is an unlocked snapshot writer for tests and fixture setup only; production
+// paths must use Update or LoadOrCreate so concurrent changes merge under
+// config.lock.
+func (c *Config) Save(path string) error { return c.save(path) }
+
+func (c *Config) save(path string) error {
 	c.ApplyDefaults()
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
@@ -200,10 +275,17 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+	usedTUN := map[string]string{}
 	for i := range c.Memberships {
 		m := &c.Memberships[i]
 		if m.Key == "" || m.ProviderID == "" || m.NetworkID == "" {
 			return fmt.Errorf("membership %d missing key or ids", i)
+		}
+		if m.TUN != "" {
+			if other, ok := usedTUN[m.TUN]; ok {
+				return fmt.Errorf("duplicate tun %q shared by memberships %s and %s", m.TUN, other, m.Key)
+			}
+			usedTUN[m.TUN] = m.Key
 		}
 	}
 	for _, p := range c.Guardrails.AllowedPorts {

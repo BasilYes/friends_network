@@ -4,7 +4,7 @@
 
 ### Requirement: Serialized configuration updates
 
-The agent SHALL serialize every write to `<agent-dir>/config.json` with an exclusive advisory lock and reload the latest on-disk configuration before applying a change. Concurrent `fn join`, `fn leave`, `fn expose`, and daemon reconciliation passes MUST NOT overwrite each other's configuration changes.
+The agent SHALL serialize every production write to `<agent-dir>/config.json` with an exclusive advisory lock and reload the latest on-disk configuration before applying a change. Concurrent `fn join`, `fn leave`, `fn expose`, `Agent.Open`, and daemon reconciliation passes MUST NOT overwrite each other's configuration changes. Unlocked snapshot helpers MUST NOT be used by production paths.
 
 #### Scenario: Join survives a daemon reconciliation pass
 
@@ -20,6 +20,29 @@ The agent SHALL serialize every write to `<agent-dir>/config.json` with an exclu
 
 - **WHEN** separate CLI commands modify different memberships or provider records concurrently
 - **THEN** all of their changes are present after both complete
+
+#### Scenario: Concurrent first open preserves an update
+
+- **WHEN** `Agent.Open` creates or loads the config concurrently with an update
+- **THEN** the update's membership is still present in `config.json`
+
+### Requirement: Serialized exposure updates
+
+The agent SHALL serialize every production write to `<agent-dir>/expose.yaml` with an exclusive advisory lock and reload the latest document before applying a change. Concurrent `fn expose add` or `fn expose rm` commands MUST preserve each other's exposure entries.
+
+#### Scenario: Concurrent additions both survive
+
+- **WHEN** two `fn expose add` commands add entries for different memberships concurrently
+- **THEN** both entries are present in `expose.yaml` after both complete
+
+### Requirement: Unique TUN assignment
+
+Memberships MUST NOT share a TUN device name. `fn join` SHALL validate duplicate memberships and conflicts against the latest on-disk configuration under the config lock and allocate the next free TUN when a concurrent join claimed the chosen name.
+
+#### Scenario: Concurrent joins do not share a TUN
+
+- **WHEN** two `fn join` commands enroll different memberships concurrently
+- **THEN** both succeed and their persisted memberships have distinct TUN names
 
 ### Requirement: Reconciliation observation merge
 
