@@ -128,13 +128,13 @@ root Nebula unit or `nebula_*_command` configuration.
 
 Provider and lighthouse commands MUST NOT install, enable, or run the device
 agent. The release installer SHALL install the agent only when `fn` is
-selected, and `fnd init` SHALL print the device-side commands for joining and
-starting the agent's system service.
+selected, and `fnd init` SHALL print the device-side command for joining while
+leaving the agent service lifecycle to the installer.
 
 #### Scenario: Provider init prints agent guidance
 
 - **WHEN** `fnd init` completes
-- **THEN** it prints the `fn join` and agent service start commands without executing them
+- **THEN** it prints the `fn join` command without executing it and without requiring the operator to start the agent service
 
 #### Scenario: Agent remains a system service
 
@@ -226,12 +226,12 @@ start them after initialization.
 When `fn` is selected, the installer SHALL install the agent binary and system
 units under root-owned paths, render the Nebula template with the detected
 `nebula` executable path, warn when Nebula is missing, reload the system manager,
-and enable the agent unit without starting it.
+and enable and start the agent unit.
 
 #### Scenario: Agent system units are installed
 
 - **WHEN** the installer performs the root `fn` phase
-- **THEN** it installs `fn`, `friendsnet-agent.service`, and `friendsnet-nebula@.service`, reloads systemd, and enables `friendsnet-agent.service`
+- **THEN** it installs `fn`, `friendsnet-agent.service`, and `friendsnet-nebula@.service`, reloads systemd, and enables and starts `friendsnet-agent.service`
 
 #### Scenario: Nebula unit uses detected path
 
