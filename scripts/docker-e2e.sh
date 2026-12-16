@@ -152,6 +152,8 @@ write_agent_config() {
   "memberships": [],
   "guardrails": {
     "config_test_path": "true",
+    "enable_command": "true %s",
+    "disable_command": "true %s",
     "reload_command": "true %s",
     "restart_command": "true %s",
     "status_command": "echo active",

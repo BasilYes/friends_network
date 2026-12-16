@@ -27,8 +27,11 @@ executable is missing but still completes the install using that fallback path.
 It installs `fn` into `/usr/local/bin` (unless `PREFIX` is set), renders
 `friendsnet-agent.service` and `friendsnet-nebula@.service` into
 `/etc/systemd/system` with the detected Nebula path (unless `UNITDIR` is set),
-reloads systemd, and enables `friendsnet-agent.service` **without starting it**.
-The units are enabled but remain stopped until you join a device and start them.
+reloads systemd, and runs `systemctl enable --now friendsnet-agent.service`. The
+agent unit is enabled and started immediately, so periodic reconciliation begins
+without a manual `systemctl` step. The `friendsnet-nebula@.service` template is
+installed but not enabled globally; each membership instance is enabled when it
+is applied.
 
 ## Join a device
 
@@ -57,21 +60,26 @@ existing membership prefixes and local routes so the provider can issue an
 IPv6-only certificate when the IPv4 prefix would conflict. The provider is never
 contacted directly.
 
+Applying the membership automatically enables and starts its
+`friendsnet-nebula@<provider>-<network>` unit through the configured
+`enable_command`, before reloading or restarting the instance. If the enable
+command fails, the apply is rolled back and the previous configuration is kept,
+so no separate `systemctl enable --now` step is needed after joining.
+
 ## Run at boot
 
-The installer already enabled `friendsnet-agent.service`. Start it after
-joining, and enable each membership's Nebula instance separately:
+The installer already enabled and started `friendsnet-agent.service`, so no
+manual `systemctl start` or `systemctl enable` is required. Joining a device
+enables and starts its `friendsnet-nebula@<provider>-<network>` instance
+automatically, and leaving disables and stops it.
 
-```bash
-sudo systemctl start friendsnet-agent
-sudo systemctl enable --now friendsnet-nebula@<provider>-<network>
-```
-
-If you installed the units by hand, run `sudo systemctl daemon-reload` first.
+If you installed the units by hand, run `sudo systemctl daemon-reload` and
+`sudo systemctl enable --now friendsnet-agent` first.
 `friendsnet-agent` runs `fn daemon --dir /var/lib/friendsnet/agent --interval 60`
 and reconciles on a loop. Each membership's Nebula unit is supervised by systemd
-and is enabled separately. If a provider is offline, existing tunnels keep
-working with the current certificate and the agent retries with backoff.
+and is enabled and started by the agent when applied. If a provider is offline,
+existing tunnels keep working with the current certificate and the agent retries
+with backoff.
 
 The agent unit drops capabilities to `CAP_NET_ADMIN`, `CAP_NET_BIND_SERVICE`, and
 `CAP_NET_RAW`, uses `ProtectSystem=full`, `ProtectHome=true`, and a
@@ -83,7 +91,9 @@ Local safety limits live in `config.json`:
 
 - `allowed_ports` restricts what may be exposed; `denied_ports` always wins.
 - `expiry_warn_days` controls the certificate warning window (default 14).
-- `status_command` (`systemctl is-active %s`), `reload_command`
+- `enable_command` (`systemctl enable --now %s`) and `disable_command`
+  (`systemctl disable --now %s`) control membership service lifecycle on apply
+  and leave; `status_command` (`systemctl is-active %s`), `reload_command`
   (`systemctl reload-or-restart %s`), `restart_command` (`systemctl restart %s`)
   control local service operations.
 - `warn_ip_forwarding` defaults to on; `fn status` warns when forwarding is
@@ -114,12 +124,16 @@ expiry, revision, instance state, the endpoint in use, and effective exposure.
 fn leave alice/family
 ```
 
-Only that membership's unit, directory, and state are removed; other memberships
-keep running.
+The agent disables and stops that membership's unit through `disable_command`,
+then removes its directory and state; other memberships keep running. If the
+disable or stop command fails, the membership is left intact so the leave can be
+retried.
 
 ## Upgrade
 
-Re-run the bundle installer with `fn` selected, then restart the agent:
+Re-run the bundle installer with `fn` selected. It enables and starts the agent
+unit; if an agent is already running the old binary, restart it to load the new
+one:
 
 ```bash
 ./install.sh fn

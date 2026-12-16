@@ -20,8 +20,41 @@ func TestLoadOrCreateDefaults(t *testing.T) {
 	if c.Guardrails.RestartCommand == "" || c.Guardrails.ConfigTestPath == "" {
 		t.Fatalf("defaults not applied: %+v", c.Guardrails)
 	}
-	if _, err := Load(path); err != nil {
+	if c.Guardrails.EnableCommand != "systemctl enable --now %s" {
+		t.Fatalf("enable command default = %q", c.Guardrails.EnableCommand)
+	}
+	if c.Guardrails.DisableCommand != "systemctl disable --now %s" {
+		t.Fatalf("disable command default = %q", c.Guardrails.DisableCommand)
+	}
+	loaded, err := Load(path)
+	if err != nil {
 		t.Fatalf("reload failed: %v", err)
+	}
+	if loaded.Guardrails.EnableCommand != "systemctl enable --now %s" ||
+		loaded.Guardrails.DisableCommand != "systemctl disable --now %s" {
+		t.Fatalf("loaded lifecycle defaults = %+v", loaded.Guardrails)
+	}
+}
+
+func TestLoadPreservesLifecycleCommandOverrides(t *testing.T) {
+	dir := t.TempDir()
+	path := DefaultPath(dir)
+	c := &Config{Guardrails: Guardrails{
+		EnableCommand:  "true %s",
+		DisableCommand: "false %s",
+	}}
+	if err := c.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Guardrails.EnableCommand != "true %s" {
+		t.Fatalf("enable command override lost: %q", loaded.Guardrails.EnableCommand)
+	}
+	if loaded.Guardrails.DisableCommand != "false %s" {
+		t.Fatalf("disable command override lost: %q", loaded.Guardrails.DisableCommand)
 	}
 }
 

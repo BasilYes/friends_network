@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -222,8 +223,8 @@ func TestSyncAppliesNewerRevision(t *testing.T) {
 	if m.InstanceState != "running" {
 		t.Fatalf("instance state = %q", m.InstanceState)
 	}
-	if len(commands) == 0 || commands[0] != "systemctl reload-or-restart svc" {
-		t.Fatalf("unchanged addresses should reload: %v", commands)
+	if len(commands) < 2 || commands[0] != "systemctl enable --now svc" || commands[1] != "systemctl reload-or-restart svc" {
+		t.Fatalf("unchanged addresses should enable then reload: %v", commands)
 	}
 	// The endpoint list published in state refreshes the provider record.
 	p, _ := a.Cfg.FindProvider("p", "n")
@@ -295,14 +296,65 @@ func TestLeaveStopsInstanceService(t *testing.T) {
 	if err := a.Leave(context.Background(), "p", "n"); err != nil {
 		t.Fatal(err)
 	}
-	if len(commands) != 1 || commands[0] != "systemctl stop "+InstanceName("p", "n") {
-		t.Fatalf("leave did not stop the instance service: %v", commands)
+	if len(commands) != 1 || commands[0] != "systemctl disable --now "+InstanceName("p", "n") {
+		t.Fatalf("leave did not disable the instance service: %v", commands)
 	}
 	if _, err := os.Stat(a.MembershipDir(m)); !os.IsNotExist(err) {
 		t.Fatalf("membership directory survived: %v", err)
 	}
 	if _, ok := a.Cfg.FindMembership("p", "n"); ok {
 		t.Fatal("membership record survived")
+	}
+}
+
+func TestLeaveDisableFailurePreservesMembership(t *testing.T) {
+	a, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := agentconfig.MembershipKey("p", "n")
+	if _, err := a.Keys.MembershipKey(key); err != nil {
+		t.Fatal(err)
+	}
+	m := agentconfig.Membership{Key: key, ProviderID: "p", NetworkID: "n", NetworkName: "family",
+		Service: InstanceName("p", "n")}
+	dir := a.MembershipDir(m)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "config.yml")
+	if err := os.WriteFile(configPath, []byte("config"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.Cfg.UpsertMembership(m)
+	if err := a.Save(); err != nil {
+		t.Fatal(err)
+	}
+	var commands []string
+	a.RunCommand = func(cmd string, _ ...string) error {
+		commands = append(commands, cmd)
+		return errors.New("disable failed")
+	}
+	err = a.Leave(context.Background(), "p", "n")
+	if err == nil || !strings.Contains(err.Error(), "disable failed") {
+		t.Fatalf("disable failure ignored: %v", err)
+	}
+	wantCmd := "systemctl disable --now " + InstanceName("p", "n")
+	if len(commands) != 1 || commands[0] != wantCmd {
+		t.Fatalf("leave commands = %v, want [%s]", commands, wantCmd)
+	}
+	if _, err := os.Stat(configPath); err != nil {
+		t.Fatalf("membership directory removed after disable failure: %v", err)
+	}
+	if _, ok := a.Cfg.FindMembership("p", "n"); !ok {
+		t.Fatal("membership record removed after disable failure")
+	}
+	reloaded, err := agentconfig.Load(agentconfig.DefaultPath(a.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reloaded.FindMembership("p", "n"); !ok {
+		t.Fatal("persisted membership record removed after disable failure")
 	}
 }
 

@@ -98,7 +98,7 @@ fi
 assert_contains "$ROOT/noargs.err" "no components selected" "non-TTY no-args error"
 assert_no_file "$H/.local/bin/fnd"
 
-# Unprivileged fnd+fnl install writes user units, enables but does not start.
+# Unprivileged fnd+fnl install writes user units, enables but does not start them.
 H="$ROOT/home-user"
 mkdir -p "$H"
 : >"$LOG"
@@ -177,10 +177,12 @@ assert_file "$NEBULA_UNIT"
 assert_contains "$AGENT_UNIT" "ExecStart=$H/prefix/bin/fn daemon --dir /var/lib/friendsnet/agent --interval 60" "agent unit"
 assert_contains "$NEBULA_UNIT" "ExecStart=$ROOT/nebula-bin -config /var/lib/friendsnet/agent/memberships/%i/config.yml" "nebula unit detected path"
 assert_contains "$LOG" "systemctl daemon-reload" "system manager reload"
-assert_contains "$LOG" "systemctl enable friendsnet-agent.service" "agent enable"
-if grep -q 'systemctl .*start' "$LOG"; then
-	fail "root installer started a unit"
+assert_contains "$LOG" "systemctl enable --now friendsnet-agent.service" "agent enable and start"
+if grep -Eq 'systemctl (--user )?start' "$LOG"; then
+	fail "root installer used an explicit start command"
 fi
+assert_contains "$ROOT/rootfn.out" "friendsnet-agent.service is enabled and running" "root success wording"
+assert_contains "$ROOT/rootfn.out" "fn join <invite-url>" "root join guidance"
 
 # Missing Nebula warns, still installs, and uses the configured path.
 H="$ROOT/home-root-fn-missing"
@@ -194,6 +196,44 @@ run_install "$H" 0 "$STUB_BIN:$TOOLS" "$LOG" \
 assert_contains "$ROOT/rootmissing.err" "nebula executable not found" "missing Nebula warning for fn"
 assert_file "$H/system-units/friendsnet-agent.service"
 assert_contains "$H/system-units/friendsnet-nebula@.service" "ExecStart=$ROOT/missing-nebula " "configured missing Nebula path"
+
+# Without systemctl the installer warns and does not claim the agent is running.
+H="$ROOT/home-root-fn-no-systemctl"
+mkdir -p "$H" "$ROOT/no-systemctl-bin"
+ln -s "$STUB_BIN/id" "$ROOT/no-systemctl-bin/id"
+: >"$LOG"
+run_install "$H" 0 "$ROOT/no-systemctl-bin:$TOOLS" "$LOG" \
+	UNITDIR="$H/system-units" \
+	"$BUNDLE/install.sh" fn --prefix "$H/prefix" \
+	--nebula-bin "$ROOT/nebula-bin" \
+	>"$ROOT/rootnosystemctl.out" 2>"$ROOT/rootnosystemctl.err"
+assert_contains "$ROOT/rootnosystemctl.err" "systemctl not found" "missing systemctl warning for fn"
+assert_contains "$ROOT/rootnosystemctl.out" "friendsnet-agent.service is installed but not enabled or started" "root failure wording without systemctl"
+if grep -q "friendsnet-agent.service is enabled and running" "$ROOT/rootnosystemctl.out"; then
+	fail "root installer claimed the agent is running without systemctl"
+fi
+assert_contains "$ROOT/rootnosystemctl.out" "fn join <invite-url>" "root join guidance without systemctl"
+
+# Failing systemctl also avoids claiming the agent is enabled and running.
+H="$ROOT/home-root-fn-systemctl-fail"
+mkdir -p "$H" "$ROOT/failing-systemctl-bin"
+cat >"$ROOT/failing-systemctl-bin/systemctl" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+chmod +x "$ROOT/failing-systemctl-bin/systemctl"
+: >"$LOG"
+run_install "$H" 0 "$ROOT/failing-systemctl-bin:$STUB_BIN:$TOOLS" "$LOG" \
+	UNITDIR="$H/system-units" \
+	"$BUNDLE/install.sh" fn --prefix "$H/prefix" \
+	--nebula-bin "$ROOT/nebula-bin" \
+	>"$ROOT/rootfail.out" 2>"$ROOT/rootfail.err"
+assert_contains "$ROOT/rootfail.err" "systemd unavailable while reloading units" "systemctl failure warning"
+assert_contains "$ROOT/rootfail.out" "friendsnet-agent.service is installed but not enabled or started" "root failure wording on systemctl failure"
+if grep -q "friendsnet-agent.service is enabled and running" "$ROOT/rootfail.out"; then
+	fail "root installer claimed the agent is running after systemctl failure"
+fi
+assert_contains "$ROOT/rootfail.out" "fn join <invite-url>" "root join guidance on systemctl failure"
 
 # When the host has no Nebula at all, detection falls back to /usr/bin/nebula.
 if [ ! -x /usr/bin/nebula ]; then

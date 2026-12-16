@@ -27,9 +27,9 @@ Creates `master.key`, `config.json`, the control-plane identity, the admin
 password hash, and the TOTP secret. Defaults: name `friendsnet`, admin address
 `127.0.0.1:8444`, a generated password. It prints the provider ID,
 control-plane fingerprint, one-time admin password, one-time TOTP secret, and
-next steps including the device `fn join` command and the agent service start
-command. It never installs, enables, or runs the agent, and it does not touch
-systemd; the release bundle installer owns the provider's systemd user unit.
+next steps including the device `fn join` command. It never installs, enables,
+or runs the agent, and it does not touch systemd; the release bundle installer
+owns the provider's systemd user unit.
 Re-running it against an existing directory keeps the identity and prints the
 same next steps; it cannot reprint credentials. A provider directory defaults to
 the XDG path above.

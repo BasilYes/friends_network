@@ -74,6 +74,8 @@ type Guardrails struct {
 	ReloadCommand    string `json:"reload_command,omitempty"`
 	RestartCommand   string `json:"restart_command,omitempty"`
 	StatusCommand    string `json:"status_command,omitempty"`
+	EnableCommand    string `json:"enable_command,omitempty"`
+	DisableCommand   string `json:"disable_command,omitempty"`
 	HandshakeCommand string `json:"handshake_command,omitempty"`
 	ExpiryWarnDays   int    `json:"expiry_warn_days,omitempty"`
 }
@@ -165,6 +167,12 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Guardrails.StatusCommand == "" {
 		c.Guardrails.StatusCommand = "systemctl is-active %s"
+	}
+	if c.Guardrails.EnableCommand == "" {
+		c.Guardrails.EnableCommand = "systemctl enable --now %s"
+	}
+	if c.Guardrails.DisableCommand == "" {
+		c.Guardrails.DisableCommand = "systemctl disable --now %s"
 	}
 	if c.Guardrails.ExpiryWarnDays <= 0 {
 		c.Guardrails.ExpiryWarnDays = 14

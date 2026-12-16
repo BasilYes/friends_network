@@ -281,8 +281,8 @@ func (a *Agent) Leave(ctx context.Context, providerID, networkID string) error {
 	if !ok {
 		return fmt.Errorf("membership %s/%s not found", providerID, networkID)
 	}
-	if a.RunCommand != nil && m.Service != "" {
-		_ = a.RunCommand("systemctl stop " + m.Service)
+	if err := a.disableService(ctx, m); err != nil {
+		return fmt.Errorf("membership preserved: %w", err)
 	}
 	if err := os.RemoveAll(a.MembershipDir(*m)); err != nil {
 		return err

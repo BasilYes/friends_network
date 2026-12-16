@@ -47,13 +47,15 @@ make dist-lighthouse  # offline lighthouse bundles under dist/ (cleans stale lig
   installer (`install.sh`). `fnd init` and `fnl serve` create state only and
   never manage systemd. There is no system-wide provider/lighthouse deployment.
   `fnl` has no `init` subcommand: `config.json` is hand-written and the first
-  `fnl serve` creates `state.json` atomically. The installer enables units but
-  never starts them, and refuses to overwrite a unit serving another directory.
+  `fnl serve` creates `state.json` atomically. The installer enables provider
+  and lighthouse user units without starting them, and refuses to overwrite a
+  unit serving another directory.
 - The device agent is the only component that needs root: it owns TUN devices
   and network capabilities as `friendsnet-agent.service`. The installer installs
-  and enables its system units only when `fn` is selected (non-root invocation
-  re-invokes only the `fn` phase through sudo; root invocation accepts only
-  `fn`), detects the Nebula binary path, and warns when Nebula is missing.
+  the system units and enables and starts `friendsnet-agent.service` only when
+  `fn` is selected (non-root invocation re-invokes only the `fn` phase through
+  sudo; root invocation accepts only `fn`), detects the Nebula binary path, and
+  warns when Nebula is missing.
   Provider/lighthouse init may print agent commands but must never install,
   enable, or run them.
 - Provider has no device listener: only the loopback admin listener is bound. Hosts use a lighthouse transfer endpoint; the provider connects outbound to lighthouses and publishes provider-signed, host-encrypted state.

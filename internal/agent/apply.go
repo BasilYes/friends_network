@@ -92,6 +92,11 @@ func (a *Agent) Apply(ctx context.Context, provider agentconfig.Provider, m *age
 		_ = restoreDir(dir, snapshot)
 		return err
 	}
+	if err := a.enableService(ctx, m); err != nil {
+		_ = restoreDir(dir, snapshot)
+		_ = a.reload(ctx, m, true)
+		return fmt.Errorf("enable failed; previous configuration restored: %w", err)
+	}
 	restart := m.Revision == 0 || len(m.OverlayIPs) == 0 || !sameAddresses(m.OverlayIPs, state.Membership.OverlayIPs)
 	if err := a.reload(ctx, m, restart); err != nil {
 		_ = restoreDir(dir, snapshot)
@@ -187,17 +192,43 @@ func (a *Agent) reload(ctx context.Context, m *agentconfig.Membership, restart b
 	if cmd == "" {
 		return nil
 	}
-	cmd = formatCommand(cmd, m.Service)
+	if err := a.runServiceCommand(ctx, 30*time.Second, formatCommand(cmd, m.Service)); err != nil {
+		return fmt.Errorf("reload instance: %w", err)
+	}
+	return nil
+}
+
+func (a *Agent) enableService(ctx context.Context, m *agentconfig.Membership) error {
+	cmd := a.Cfg.Guardrails.EnableCommand
+	if cmd == "" || m.Service == "" {
+		return nil
+	}
+	if err := a.runServiceCommand(ctx, 30*time.Second, formatCommand(cmd, m.Service)); err != nil {
+		return fmt.Errorf("enable instance: %w", err)
+	}
+	return nil
+}
+
+func (a *Agent) disableService(ctx context.Context, m *agentconfig.Membership) error {
+	cmd := a.Cfg.Guardrails.DisableCommand
+	if cmd == "" || m.Service == "" {
+		return nil
+	}
+	if err := a.runServiceCommand(ctx, 30*time.Second, formatCommand(cmd, m.Service)); err != nil {
+		return fmt.Errorf("disable instance: %w", err)
+	}
+	return nil
+}
+
+func (a *Agent) runServiceCommand(ctx context.Context, timeout time.Duration, cmd string) error {
+	if cmd == "" {
+		return nil
+	}
 	if a.RunCommand != nil {
 		return a.RunCommand(cmd)
 	}
-	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(cctx, "/bin/sh", "-c", cmd).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("reload instance: %v: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	_, err := runShell(ctx, timeout, cmd)
+	return err
 }
 
 // healthCheck confirms the instance is active after a reload. The command is
@@ -227,7 +258,11 @@ func (a *Agent) runStatus(ctx context.Context, cmd string) (string, error) {
 	if a.RunStatus != nil {
 		return a.RunStatus(cmd)
 	}
-	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	return runShell(ctx, 15*time.Second, cmd)
+}
+
+func runShell(ctx context.Context, timeout time.Duration, cmd string) (string, error) {
+	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out, err := exec.CommandContext(cctx, "/bin/sh", "-c", cmd).CombinedOutput()
 	if err != nil {

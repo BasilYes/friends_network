@@ -32,11 +32,16 @@
       `config.json` directly and leaves `$HOME/.config/systemd/user` untouched.
 - [x] The release bundle installer is signed off on a real session: it installs
       the selected `fnd`/`fnl` user units with absolute paths, enables linger,
-      leaves units stopped until initialized, and `fnd`/`fnl` report healthy once
-      started.
+      enables user units without starting them so they stay stopped until
+      initialized, and `fnd`/`fnl` report healthy once started.
 - [x] The bundle installer rejects `fnd`/`fnl` when invoked as root, installs
-      only `fn` system units in the root phase, and provides no system-wide
-      provider or lighthouse deployment.
+      only `fn` system units in the root phase, enables and starts
+      `friendsnet-agent.service`, and provides no system-wide provider or
+      lighthouse deployment.
+- [x] Joining a device automatically enables and starts its membership unit
+      through `enable_command`, and `fn leave` disables and stops it through
+      `disable_command`; installer tests assert `enable --now` for the agent
+      while user units are enabled without starting.
 - [x] A real-Nebula multi-container test enrolls two devices, creates TUN
       interfaces, and pings them over IPv4 and IPv6, including across a
       provider outage (`make test-e2e-nebula`).

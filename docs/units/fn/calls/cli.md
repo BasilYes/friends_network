@@ -87,8 +87,9 @@ Reaches the network: yes, transfer endpoints only.
 fn leave PROVIDER/NETWORK
 ```
 
-Stops that membership's service, removes its directory and state, and removes its
-provider record. Other memberships keep running.
+Disables and stops that membership's service, removes its directory and state,
+and removes its provider record. Other memberships keep running. If the disable
+or stop command fails, the membership is left intact.
 
 Local only.
 

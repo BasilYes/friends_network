@@ -431,7 +431,9 @@ func TestSyncReportsUnreachableProvider(t *testing.T) {
 }
 
 func TestLeaveCommand(t *testing.T) {
-	dir := seedAgent(t, nil)
+	dir := seedAgent(t, func(a *agent.Agent) {
+		a.Cfg.Guardrails.DisableCommand = "true %s"
+	})
 	out, err := runCaptured(t, []string{"leave", "--dir", dir, "Alice/family"})
 	if err != nil {
 		t.Fatal(err)
@@ -464,6 +466,8 @@ func TestExposeLifecycle(t *testing.T) {
 		a.Cfg.Guardrails.ConfigTestPath = "no-such-nebula-configtest-binary"
 		a.Cfg.Guardrails.ReloadCommand = "true %s"
 		a.Cfg.Guardrails.RestartCommand = "true %s"
+		a.Cfg.Guardrails.EnableCommand = "true %s"
+		a.Cfg.Guardrails.DisableCommand = "true %s"
 		a.Cfg.Guardrails.StatusCommand = "echo active"
 	})
 	out, err := runCaptured(t, []string{"expose", "ls", "--dir", dir})

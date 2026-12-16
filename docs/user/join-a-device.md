@@ -58,15 +58,15 @@ any network exchange. The enrollment path is
 [../processes/enrollment.md](../processes/enrollment.md); installation and boot
 setup are [../units/fn/setup.md](../units/fn/setup.md).
 
-## 4. Enable the services
+## 4. Confirm the services
 
-```bash
-sudo systemctl enable --now friendsnet-agent
-sudo systemctl enable --now friendsnet-nebula@<provider>-<network>
-```
-
-The agent reconciles on a loop; the Nebula unit is the data plane for that
-membership. Other memberships are separate units.
+The installer already enabled and started `friendsnet-agent.service`, so no
+manual `systemctl` start or enable is needed. Applying the join automatically
+enables and starts the membership's
+`friendsnet-nebula@<provider>-<network>` unit through the configured
+`enable_command`. The agent reconciles on a loop; the Nebula unit is the data
+plane for that membership. Other memberships are separate units, and `fn leave`
+disables and stops only the membership being removed.
 
 ## 5. Verify
 

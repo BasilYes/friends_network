@@ -57,6 +57,8 @@
     ],
     "warn_ip_forwarding": true,
     "config_test_path": "nebula",
+    "enable_command": "systemctl enable --now %s",
+    "disable_command": "systemctl disable --now %s",
     "reload_command": "systemctl reload-or-restart %s",
     "restart_command": "systemctl restart %s",
     "status_command": "systemctl is-active %s",

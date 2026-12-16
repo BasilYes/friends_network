@@ -126,6 +126,8 @@ write_agent_config() {
   "memberships": [],
   "guardrails": {
     "config_test_path": "nebula",
+    "enable_command": "true %s",
+    "disable_command": "/usr/local/bin/nebula-supervise stop %s",
     "reload_command": "/usr/local/bin/nebula-supervise reload %s",
     "restart_command": "/usr/local/bin/nebula-supervise restart %s",
     "status_command": "/usr/local/bin/nebula-supervise status %s",

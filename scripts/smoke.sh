@@ -28,7 +28,7 @@ PY
 FND="$ROOT/fnd"; FNL="$ROOT/fnl"; FN="$ROOT/fn"
 mkdir -p "$FN"
 cat > "$FN/config.json" <<'JSON'
-{"providers":[],"memberships":[],"guardrails":{"config_test_path":"true","reload_command":"true %s","restart_command":"true %s","status_command":"echo active","expiry_warn_days":14}}
+{"providers":[],"memberships":[],"guardrails":{"config_test_path":"true","enable_command":"true %s","disable_command":"true %s","reload_command":"true %s","restart_command":"true %s","status_command":"echo active","expiry_warn_days":14}}
 JSON
 
 "$BIN/fnd" init --dir "$FND" --name Alice --password password123 \

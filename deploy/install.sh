@@ -12,8 +12,9 @@
 #   $SCRIPT_DIR/systemd/*.service.in
 # SRC overrides the binary directory for repository use (for example SRC=bin).
 #
-# Units are installed and enabled but never started. Initialize provider and
-# lighthouse state first, then start their units.
+# Provider and lighthouse user units are installed and enabled but never
+# started; initialize their state first, then start their units. The device
+# agent system unit is installed, enabled, and started.
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -235,18 +236,20 @@ run_user_manager() {
 run_system_manager() {
 	unit=$1
 	if ! command -v systemctl >/dev/null 2>&1; then
-		warn "systemctl not found; wrote unit $unit but did not enable it"
-		echo "Enable it manually: systemctl daemon-reload && systemctl enable $unit"
-		return 0
+		warn "systemctl not found; wrote unit $unit but did not enable or start it"
+		echo "Enable and start it manually: systemctl daemon-reload && systemctl enable --now $unit"
+		return 1
 	fi
 	if systemctl daemon-reload; then
-		if ! systemctl enable "$unit"; then
-			warn "could not enable $unit with systemd"
-			echo "Enable it manually: systemctl enable $unit"
+		if ! systemctl enable --now "$unit"; then
+			warn "could not enable and start $unit with systemd"
+			echo "Enable and start it manually: systemctl enable --now $unit"
+			return 1
 		fi
 	else
 		warn "systemd unavailable while reloading units; wrote unit $unit"
-		echo "Enable it manually: systemctl daemon-reload && systemctl enable $unit"
+		echo "Enable and start it manually: systemctl daemon-reload && systemctl enable --now $unit"
+		return 1
 	fi
 }
 
@@ -448,10 +451,15 @@ run_root_fn() {
 		"@NEBULA_BIN@" "$neb" \
 		"@DATA_DIR@" /var/lib/friendsnet/agent
 
-	run_system_manager friendsnet-agent.service
-	echo "Installed fn at $root_prefix/bin/fn"
-	echo "Installed friendsnet-agent.service and friendsnet-nebula@.service in $unit_dir"
-	echo "Enable and start the agent after joining a device: systemctl start friendsnet-agent.service"
+	if run_system_manager friendsnet-agent.service; then
+		echo "Installed fn at $root_prefix/bin/fn"
+		echo "Installed friendsnet-agent.service and friendsnet-nebula@.service in $unit_dir"
+		echo "friendsnet-agent.service is enabled and running; join a device with: fn join <invite-url>"
+	else
+		echo "Installed fn at $root_prefix/bin/fn"
+		echo "Installed friendsnet-agent.service and friendsnet-nebula@.service in $unit_dir"
+		echo "friendsnet-agent.service is installed but not enabled or started; enable and start it before joining a device with: fn join <invite-url>"
+	fi
 }
 
 install_user_components() {

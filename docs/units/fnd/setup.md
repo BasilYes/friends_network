@@ -62,8 +62,7 @@ fnd init --yes --name "Alice" --password "$ADMIN_PASSWORD"
 Initialization prints the provider ID, control-plane fingerprint, admin password,
 and TOTP secret once. Save them; the password is stored only as a hash. The
 master key is written to `master.key` with mode `0600`. It also prints the
-device-side `fn join` command and the command to start the agent service; it
-never installs or runs the agent.
+device-side `fn join` command; it never installs, enables, or runs the agent.
 
 Re-running against an initialized directory keeps its identity and prints the
 same next steps.

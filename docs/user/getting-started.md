@@ -22,7 +22,7 @@ Extract the release bundle and select the components you need:
 tar xzf friendsnet-linux-amd64.tar.gz
 cd friendsnet-linux-amd64
 ./install.sh fnd fnl    # unprivileged user services, enabled but not started
-./install.sh fn         # device agent; asks for sudo only for the system phase
+./install.sh fn         # device agent, enabled and started; asks for sudo only for the system phase
 ```
 
 `install.sh` with no arguments on a terminal offers a component picker, and
@@ -101,12 +101,14 @@ out of logs and chat history. Format and semantics are in
 sudo fn join 'friendsnet://join#...'
 # or non-interactively, with both pins:
 sudo fn join "$URL" --yes --expected-cp sha256:... --expected-ca ...
-sudo systemctl start friendsnet-agent
-sudo systemctl enable --now friendsnet-nebula@<provider>-<network>
 ```
 
 Interactive join shows the provider, network, both fingerprints, and endpoints
-before enrolling. Non-interactive join requires both pins. See
+before enrolling. Non-interactive join requires both pins. The installer already
+enabled and started `friendsnet-agent.service`, and the join automatically
+enables and starts the membership's
+`friendsnet-nebula@<provider>-<network>` unit; no manual `systemctl start` or
+`systemctl enable` is required. See
 [../units/fn/setup.md](../units/fn/setup.md) and
 [../processes/enrollment.md](../processes/enrollment.md).
 

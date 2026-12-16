@@ -228,8 +228,59 @@ func TestAddressChangeRestarts(t *testing.T) {
 	if err := a.Apply(context.Background(), agentconfig.Provider{ID: "p", NetworkID: "n"}, m, st); err != nil {
 		t.Fatal(err)
 	}
-	if len(commands) == 0 || commands[0] != "systemctl restart svc" {
-		t.Fatalf("address change did not restart: %v", commands)
+	if len(commands) < 2 || commands[0] != "systemctl enable --now svc" || commands[1] != "systemctl restart svc" {
+		t.Fatalf("address change did not enable then restart: %v", commands)
+	}
+}
+
+func TestApplyEnableFailureRollsBack(t *testing.T) {
+	a, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := agentconfig.MembershipKey("p", "n")
+	if _, err := a.Keys.MembershipKey(key); err != nil {
+		t.Fatal(err)
+	}
+	m := &agentconfig.Membership{Key: key, ProviderID: "p", NetworkID: "n", NetworkName: "family",
+		TUN: "fn0", Service: "svc", Revision: 2,
+		OverlayIPs: []string{"fd12:3456:789a::5/128", "10.73.14.5/32"}}
+	st := testState("p", "n", true)
+	st.Revision = 3
+	dir := a.MembershipDir(*m)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldConfig := filepath.Join(dir, "config.yml")
+	if err := os.WriteFile(oldConfig, []byte("old-config"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var commands []string
+	a.RunConfigTest = func(string) error { return nil }
+	a.RunCommand = func(cmd string, _ ...string) error {
+		commands = append(commands, cmd)
+		if cmd == "systemctl enable --now svc" {
+			return errors.New("enable failed")
+		}
+		return nil
+	}
+	a.RunStatus = func(string) (string, error) { return "active", nil }
+	err = a.Apply(context.Background(), agentconfig.Provider{ID: "p", NetworkID: "n"}, m, st)
+	if err == nil || !strings.Contains(err.Error(), "enable failed") {
+		t.Fatalf("enable failure accepted: %v", err)
+	}
+	got, err := os.ReadFile(oldConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "old-config" {
+		t.Fatalf("old config not restored after enable failure: %q", got)
+	}
+	if m.Revision != 2 {
+		t.Fatalf("failed enable advanced revision: %d", m.Revision)
+	}
+	if len(commands) != 2 || commands[0] != "systemctl enable --now svc" || commands[1] != "systemctl restart svc" {
+		t.Fatalf("enable failure commands = %v, want enable then rollback restart", commands)
 	}
 }
 
@@ -259,8 +310,8 @@ func TestAddressRenewalWithoutChangeReloads(t *testing.T) {
 	if err := a.Apply(context.Background(), agentconfig.Provider{ID: "p", NetworkID: "n"}, m, st); err != nil {
 		t.Fatal(err)
 	}
-	if len(commands) == 0 || commands[0] != "systemctl reload-or-restart svc" {
-		t.Fatalf("unchanged addresses should reload: %v", commands)
+	if len(commands) < 2 || commands[0] != "systemctl enable --now svc" || commands[1] != "systemctl reload-or-restart svc" {
+		t.Fatalf("unchanged addresses should enable then reload: %v", commands)
 	}
 }
 
@@ -491,6 +542,7 @@ func TestLeaveOneMembershipKeepsOthers(t *testing.T) {
 	if err := a.Save(); err != nil {
 		t.Fatal(err)
 	}
+	a.RunCommand = func(string, ...string) error { return nil }
 	if err := a.Leave(context.Background(), "p", "n1"); err != nil {
 		t.Fatal(err)
 	}
