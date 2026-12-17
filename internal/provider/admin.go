@@ -15,7 +15,10 @@ import (
 	"github.com/basilyes/friends_network/internal/provider/admin"
 )
 
-const sessionCookie = "friendsnet_session"
+const (
+	sessionCookie = "friendsnet_session"
+	themeCookie   = "friendsnet_theme"
+)
 
 // Console page names. Each maps to one embedded template file.
 const (
@@ -95,6 +98,16 @@ type pageBase struct {
 	Message      string
 	Error        string
 	Nav          bool
+	// Centered renders the sign-in card centered in the viewport.
+	Centered bool
+	// Theme is the validated explicit theme ("light" or "dark"), or empty
+	// when following the system preference.
+	Theme string
+	// ThemeState is the initial theme control state: "system", "light", or
+	// "dark".
+	ThemeState string
+	// ThemeControl renders the console-only topbar theme button.
+	ThemeControl bool
 	// Sections is the topbar's section index; each entry links to an
 	// in-page anchor on the console page.
 	Sections []navSection
@@ -113,6 +126,11 @@ func (s *Server) basePage(r *http.Request, title string, nav bool) pageBase {
 	}
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		b.CSRF = s.csrfToken(c.Value)
+	}
+	b.ThemeState = "system"
+	if c, err := r.Cookie(themeCookie); err == nil && (c.Value == "light" || c.Value == "dark") {
+		b.Theme = c.Value
+		b.ThemeState = c.Value
 	}
 	return b
 }
@@ -155,7 +173,9 @@ func (s *Server) renderNotFound(w http.ResponseWriter, r *http.Request, msg stri
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
-		s.renderPage(w, http.StatusOK, pageLogin, loginData{pageBase: s.basePage(r, "Sign in", false)})
+		d := loginData{pageBase: s.basePage(r, "Sign in", false)}
+		d.Centered = true
+		s.renderPage(w, http.StatusOK, pageLogin, d)
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -187,6 +207,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		_ = s.svc.store.Audit(r.Context(), "admin", "admin.login", s.svc.provider.ID, map[string]any{"result": "denied", "ip": ip})
 		d := loginData{pageBase: s.basePage(r, "Sign in", false)}
+		d.Centered = true
 		d.Error = "invalid password or code"
 		s.renderPage(w, http.StatusUnauthorized, pageLogin, d)
 		return

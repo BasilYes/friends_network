@@ -5,6 +5,50 @@
 (function () {
   "use strict";
 
+  // Theme control: cycle system -> light -> dark. The cookie stores an
+  // explicit choice; system removes it so CSS follows the OS preference.
+  var nextTheme = { system: "light", light: "dark", dark: "system" };
+
+  function currentTheme() {
+    var theme = document.documentElement.getAttribute("data-theme");
+    return theme === "light" || theme === "dark" ? theme : "system";
+  }
+
+  function renderThemeButton(btn, state) {
+    btn.setAttribute("data-theme-state", state);
+    var next = nextTheme[state] || "light";
+    var label = "Theme: " + state + "; switch to " + next;
+    btn.setAttribute("aria-label", label);
+    btn.setAttribute("title", label);
+    ["system", "light", "dark"].forEach(function (name) {
+      var icon = btn.querySelector(".theme-icon-" + name);
+      if (icon) { icon.hidden = name !== state; }
+    });
+  }
+
+  function setTheme(state) {
+    var root = document.documentElement;
+    if (state === "system") {
+      root.removeAttribute("data-theme");
+      document.cookie = "friendsnet_theme=; Path=/; SameSite=Lax; Max-Age=0";
+    } else {
+      root.setAttribute("data-theme", state);
+      document.cookie = "friendsnet_theme=" + state + "; Path=/; SameSite=Lax; Max-Age=31536000";
+    }
+    var btn = document.getElementById("theme-toggle");
+    if (btn) { renderThemeButton(btn, state); }
+  }
+
+  function wireThemeToggle() {
+    var btn = document.getElementById("theme-toggle");
+    if (!btn) { return; }
+    renderThemeButton(btn, currentTheme());
+    btn.addEventListener("click", function () {
+      var current = currentTheme();
+      setTheme(nextTheme[current] || "light");
+    });
+  }
+
   // Clipboard copy for data-copy="<selector>" targets; a failed copy
   // leaves the text selected for a manual copy.
   function wireCopyButtons() {
@@ -121,6 +165,7 @@
   }
 
   function boot() {
+    wireThemeToggle();
     wireCopyButtons();
     expandAnchorTarget();
     wireScrollSpy();

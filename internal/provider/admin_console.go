@@ -250,6 +250,7 @@ func (s *Server) consoleData(r *http.Request) (*consoleData, map[string]*network
 	now := time.Now()
 	staleAfter := s.svc.Config().StaleAfter()
 	data := &consoleData{pageBase: s.basePage(r, "Console", true)}
+	data.ThemeControl = true
 	data.NextStep = nextProvisioningStep(sum)
 
 	// Inventory counts, from the same rows the sections render.

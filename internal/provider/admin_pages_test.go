@@ -184,6 +184,253 @@ func TestAdminConsoleAnchors(t *testing.T) {
 	}
 }
 
+// pageGetWithCookie issues a GET carrying an optional extra cookie (used for
+// the theme preference) in addition to the session cookie.
+func pageGetWithCookie(h http.Handler, session, extra *http.Cookie, path string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, path, nil)
+	if session != nil {
+		r.AddCookie(session)
+	}
+	if extra != nil {
+		r.AddCookie(extra)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	return rec
+}
+
+// TestAdminCenteredLoginLayout asserts the sign-in card is centered in the
+// viewport via container-centered, while the console and not-found pages keep
+// the normal column layout. The failed-login re-render stays centered too.
+func TestAdminCenteredLoginLayout(t *testing.T) {
+	f := seedConsole(t)
+
+	login := consoleGet(f.h, nil, "/login")
+	if login.Code != http.StatusOK {
+		t.Fatalf("login status = %d", login.Code)
+	}
+	if !strings.Contains(bodyOf(login), `class="container container-centered"`) {
+		t.Error("sign-in page does not apply the centered container variant")
+	}
+
+	// A failed sign-in re-renders the same centered layout.
+	failed := httptest.NewRecorder()
+	f.h.ServeHTTP(failed, loginPost("wrong-password", wrongTOTPCode(t, f.svc)))
+	if failed.Code != http.StatusUnauthorized {
+		t.Fatalf("failed login status = %d, want 401", failed.Code)
+	}
+	if !strings.Contains(bodyOf(failed), `class="container container-centered"`) {
+		t.Error("failed sign-in re-render does not apply the centered container variant")
+	}
+
+	console := consoleGet(f.h, f.cookie, "/")
+	if console.Code != http.StatusOK {
+		t.Fatalf("console status = %d", console.Code)
+	}
+	if strings.Contains(bodyOf(console), "container-centered") {
+		t.Error("console page unexpectedly applies the centered container variant")
+	}
+
+	notfound := consoleGet(f.h, f.cookie, "/nowhere")
+	if notfound.Code != http.StatusNotFound {
+		t.Fatalf("not-found status = %d, want 404", notfound.Code)
+	}
+	if strings.Contains(bodyOf(notfound), "container-centered") {
+		t.Error("not-found page unexpectedly applies the centered container variant")
+	}
+}
+
+// TestAdminThemeControlPages asserts the theme control is emitted only on the
+// console page and carries the server-rendered state, accessible name, and
+// three state icons.
+func TestAdminThemeControlPages(t *testing.T) {
+	f := seedConsole(t)
+
+	console := consoleGet(f.h, f.cookie, "/")
+	if console.Code != http.StatusOK {
+		t.Fatalf("console status = %d", console.Code)
+	}
+	body := bodyOf(console)
+	for _, marker := range []string{
+		`id="theme-toggle"`,
+		`class="theme-toggle"`,
+		`type="button"`,
+		`data-theme-state="system"`,
+		`aria-label="Theme: system; switch to light"`,
+		`title="Theme: system; switch to light"`,
+		`class="theme-icon theme-icon-system"`,
+		`class="theme-icon theme-icon-light"`,
+		`class="theme-icon theme-icon-dark"`,
+		`aria-hidden="true"`,
+	} {
+		if !strings.Contains(body, marker) {
+			t.Errorf("console theme control missing %s", marker)
+		}
+	}
+	for _, icon := range []string{"system", "light", "dark"} {
+		tag, hidden, ok := themeIconStatus(body, icon)
+		if !ok {
+			t.Errorf("console theme icon %s missing or malformed", icon)
+			continue
+		}
+		if wantHidden := icon != "system"; hidden != wantHidden {
+			t.Errorf("console theme icon %s tag = %q, hidden = %v, want %v", icon, tag, hidden, wantHidden)
+		}
+	}
+
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"login":    consoleGet(f.h, nil, "/login"),
+		"notfound": consoleGet(f.h, f.cookie, "/nowhere"),
+	} {
+		page := bodyOf(rec)
+		for _, marker := range []string{`id="theme-toggle"`, "theme-toggle", "data-theme-state"} {
+			if strings.Contains(page, marker) {
+				t.Errorf("%s page unexpectedly contains theme control marker %q", name, marker)
+			}
+		}
+	}
+}
+
+// themeIconStatus extracts the opening tag of a rendered theme state icon and
+// reports whether it carries the HTML hidden attribute.
+func themeIconStatus(body, icon string) (tag string, hidden, ok bool) {
+	marker := `class="theme-icon theme-icon-` + icon + `"`
+	i := strings.Index(body, marker)
+	if i < 0 {
+		return "", false, false
+	}
+	start := strings.LastIndex(body[:i], "<svg")
+	if start < 0 {
+		return "", false, false
+	}
+	end := strings.Index(body[i:], ">")
+	if end < 0 {
+		return "", false, false
+	}
+	tag = body[start : i+end+1]
+	switch {
+	case strings.HasSuffix(tag, `aria-hidden="true" hidden>`):
+		return tag, true, true
+	case strings.HasSuffix(tag, `aria-hidden="true">`):
+		return tag, false, true
+	default:
+		return tag, false, false
+	}
+}
+
+// TestAdminThemeCookieRender asserts the theme cookie is validated to the exact
+// values light/dark and drives data-theme and the server-rendered control
+// state; absent, empty, or invalid values follow the system preference.
+func TestAdminThemeCookieRender(t *testing.T) {
+	f := seedConsole(t)
+
+	tests := []struct {
+		name      string
+		cookie    *http.Cookie
+		wantTheme string // "" means no data-theme attribute
+		wantState string
+		wantNext  string
+	}{
+		{name: "absent", cookie: nil, wantTheme: "", wantState: "system", wantNext: "light"},
+		{name: "empty", cookie: &http.Cookie{Name: themeCookie, Value: ""}, wantTheme: "", wantState: "system", wantNext: "light"},
+		{name: "invalid", cookie: &http.Cookie{Name: themeCookie, Value: "sepia"}, wantTheme: "", wantState: "system", wantNext: "light"},
+		{name: "wrong case", cookie: &http.Cookie{Name: themeCookie, Value: "Light"}, wantTheme: "", wantState: "system", wantNext: "light"},
+		{name: "light", cookie: &http.Cookie{Name: themeCookie, Value: "light"}, wantTheme: "light", wantState: "light", wantNext: "dark"},
+		{name: "dark", cookie: &http.Cookie{Name: themeCookie, Value: "dark"}, wantTheme: "dark", wantState: "dark", wantNext: "system"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := pageGetWithCookie(f.h, f.cookie, tt.cookie, "/")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("console status = %d", rec.Code)
+			}
+			body := bodyOf(rec)
+			if tt.wantTheme == "" {
+				if strings.Contains(body, `<html lang="en" data-theme=`) {
+					t.Errorf("system state must not render data-theme: %q", body)
+				}
+				if !strings.Contains(body, `<html lang="en">`) {
+					t.Error("html tag missing")
+				}
+			} else {
+				want := `<html lang="en" data-theme="` + tt.wantTheme + `">`
+				if !strings.Contains(body, want) {
+					t.Errorf("html tag missing %s", want)
+				}
+			}
+			wantState := `data-theme-state="` + tt.wantState + `"`
+			if !strings.Contains(body, wantState) {
+				t.Errorf("theme control missing %s", wantState)
+			}
+			wantLabel := `aria-label="Theme: ` + tt.wantState + `; switch to ` + tt.wantNext + `"`
+			wantTitle := `title="Theme: ` + tt.wantState + `; switch to ` + tt.wantNext + `"`
+			for _, want := range []string{wantLabel, wantTitle} {
+				if !strings.Contains(body, want) {
+					t.Errorf("theme control missing %s", want)
+				}
+			}
+			for _, icon := range []string{"system", "light", "dark"} {
+				tag, hidden, ok := themeIconStatus(body, icon)
+				if !ok {
+					t.Errorf("theme icon %s missing or malformed", icon)
+					continue
+				}
+				if wantHidden := icon != tt.wantState; hidden != wantHidden {
+					t.Errorf("theme icon %s tag = %q, hidden = %v, want %v", icon, tag, hidden, wantHidden)
+				}
+			}
+		})
+	}
+
+	// The sign-in page shares the layout, so it honors the stored theme but
+	// never renders the control.
+	login := pageGetWithCookie(f.h, nil, &http.Cookie{Name: themeCookie, Value: "dark"}, "/login")
+	if login.Code != http.StatusOK {
+		t.Fatalf("login status = %d", login.Code)
+	}
+	loginBody := bodyOf(login)
+	if !strings.Contains(loginBody, `<html lang="en" data-theme="dark">`) {
+		t.Error("sign-in page does not honor the explicit theme cookie")
+	}
+	if strings.Contains(loginBody, "theme-toggle") {
+		t.Error("sign-in page must not render the theme control")
+	}
+}
+
+// TestAdminCSSThemeAndCenteredRules asserts the served stylesheet carries the
+// centered sign-in rules and the theme selectors that override the system
+// preference, including the 44px theme button target.
+func TestAdminCSSThemeAndCenteredRules(t *testing.T) {
+	_, _, h := newAdminConsole(t)
+	rec := consoleGet(h, nil, "/assets/admin.css")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("css status = %d", rec.Code)
+	}
+	css := bodyOf(rec)
+	for _, marker := range []string{
+		"container-centered",
+		"min-height: 100vh",
+		"min-height: 100dvh",
+		"align-items: center",
+		"margin-top: auto",
+		"margin-bottom: auto",
+		"max-width: 26rem",
+		`@media (prefers-color-scheme: dark)`,
+		`:root:not([data-theme="light"])`,
+		`html[data-theme="dark"]`,
+		`html[data-theme="light"]`,
+		"color-scheme: dark",
+		"color-scheme: light",
+		".theme-toggle",
+		"width: 44px",
+		"height: 44px",
+	} {
+		if !strings.Contains(css, marker) {
+			t.Errorf("admin.css missing %q", marker)
+		}
+	}
+}
+
 // consoleBodies walks the console with seeded content and returns the
 // rendered bodies of the authenticated page, the sign-in page, and the
 // not-found page.
@@ -397,6 +644,18 @@ func TestAdminScriptWiresConsoleBehaviors(t *testing.T) {
 		{"deep-link row expansion", []string{"location.hash", "DETAILS", "open = true", "scrollIntoView"}},
 		{"scroll-spy section index", []string{"data-target", "aria-current", `addEventListener("scroll"`}},
 		{"claim progress poll", []string{"data-claim-job", `fetch("/claims/"`, "lighthouse_id", "location.assign"}},
+		{"theme toggle cycle", []string{
+			"friendsnet_theme",
+			"theme-toggle",
+			"data-theme",
+			`system: "light"`,
+			`light: "dark"`,
+			`dark: "system"`,
+			"document.cookie",
+			`removeAttribute("data-theme")`,
+			"Max-Age=0",
+			"aria-label",
+		}},
 		{"script boot", []string{"DOMContentLoaded"}},
 	} {
 		for _, marker := range tt.markers {

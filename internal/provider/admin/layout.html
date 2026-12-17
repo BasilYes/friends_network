@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en"{{if .Theme}} data-theme="{{.Theme}}"{{end}}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -14,13 +14,20 @@
     <nav class="nav" aria-label="Console sections">
       {{range .Sections}}<a href="#{{.Anchor}}" data-target="{{.Anchor}}">{{.Label}}</a>{{end}}
     </nav>
-    <form method="post" action="/logout" class="signout">
-      <input type="hidden" name="csrf" value="{{.CSRF}}">
-      <button type="submit" class="linklike">Sign out</button>
-    </form>
+    <div class="topbar-actions">
+      {{if .ThemeControl}}<button type="button" id="theme-toggle" class="theme-toggle" data-theme-state="{{.ThemeState}}" aria-label="Theme: {{.ThemeState}}; switch to {{if eq .ThemeState "system"}}light{{else if eq .ThemeState "light"}}dark{{else}}system{{end}}" title="Theme: {{.ThemeState}}; switch to {{if eq .ThemeState "system"}}light{{else if eq .ThemeState "light"}}dark{{else}}system{{end}}">
+        <svg class="theme-icon theme-icon-system" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true"{{if ne .ThemeState "system"}} hidden{{end}}><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+        <svg class="theme-icon theme-icon-light" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true"{{if ne .ThemeState "light"}} hidden{{end}}><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        <svg class="theme-icon theme-icon-dark" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true"{{if ne .ThemeState "dark"}} hidden{{end}}><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5 8.5 8.5 0 1 0 20.5 14.5Z"/></svg>
+      </button>{{end}}
+      <form method="post" action="/logout" class="signout">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <button type="submit" class="linklike">Sign out</button>
+      </form>
+    </div>
   </div>
 </header>{{end}}
-<main class="container">
+<main class="container{{if .Centered}} container-centered{{end}}">
 {{template "content" .}}
 </main>
 <script src="/assets/admin.js"></script>

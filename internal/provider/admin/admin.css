@@ -49,9 +49,11 @@
 /* Dark scheme: layered slate. The page sits one step darker than the
    raised cards, muted fills and borders keep the layers legible, and the
    status-green accent carries the console's one color voice. Body text
-   stays beyond 7:1 and semantic accents keep 4.5:1 on every fill. */
+   stays beyond 7:1 and semantic accents keep 4.5:1 on every fill. This
+   block follows the system preference unless an explicit light theme is
+   selected; keep the explicit dark block below identical. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     color-scheme: dark;
     --bg: #0f172a;
     --surface: #1b2336;
@@ -71,6 +73,29 @@
     --code-bg: #272f42;
   }
 }
+
+/* Explicit theme choices win over the system preference. The dark tokens
+   mirror the system dark block above; keep both in sync. */
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f172a;
+  --surface: #1b2336;
+  --text: #f8fafc;
+  --muted: #94a3b8;
+  --line: #475569;
+  --accent: #22c55e;
+  --accent-text: #0f172a;
+  --ok: #4ade80;
+  --ok-bg: #12281c;
+  --err: #f87171;
+  --err-bg: #2e1b22;
+  --warn: #fbbf24;
+  --warn-bg: #2b2113;
+  --danger: #dc2626;
+  --danger-text: #ffffff;
+  --code-bg: #272f42;
+}
+html[data-theme="light"] { color-scheme: light; }
 
 /* Anchored targets clear the sticky topbar, and the page glides between
    them. prefers-reduced-motion restores instant scrolling and drops every
@@ -166,7 +191,31 @@ code.block {
 .nav a:hover { color: var(--text); background: var(--bg); }
 .nav a[aria-current="true"] { color: var(--text); background: var(--bg); font-weight: 500; }
 
-.signout { margin-left: auto; }
+.topbar-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.signout { display: flex; }
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  align-self: auto;
+  transition: background 150ms, border-color 150ms, color 150ms;
+}
+.theme-toggle:hover { border-color: var(--muted); filter: none; }
+.theme-icon { display: block; width: 18px; height: 18px; }
+.theme-icon[hidden] { display: none; }
 
 /* Layout blocks */
 
@@ -187,6 +236,23 @@ code.block {
 }
 
 .card-narrow { max-width: 26rem; }
+
+/* Sign-in variant: center the card in the viewport without clipping on
+   short viewports. Auto margins center when there is room and collapse to
+   the top when the card is taller than the viewport. */
+.container-centered {
+  min-height: 100vh;
+  min-height: 100dvh;
+  align-items: center;
+  padding-top: 1rem;
+  padding-bottom: 1rem;
+}
+.container-centered > .card {
+  width: 100%;
+  max-width: 26rem;
+  margin-top: auto;
+  margin-bottom: auto;
+}
 
 .card-danger { border-color: var(--err); }
 
@@ -416,7 +482,7 @@ details.row > .row-detail {
 @media (max-width: 720px) {
   .topbar-inner { flex-direction: column; align-items: flex-start; }
   .nav { flex-direction: column; }
-  .signout { margin-left: 0; }
+  .topbar-actions { margin-left: 0; width: 100%; flex-wrap: wrap; }
   .container { padding: 0.5rem; gap: 0.6rem; }
   .card { padding: 0.65rem 0.75rem; }
   .props > div { flex-direction: column; gap: 0.1rem; }
