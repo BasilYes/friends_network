@@ -5,7 +5,8 @@ file is device-local; none is provider-controlled.
 
 ## Directory
 
-With the default installed layout, `FN_DIR=/var/lib/friendsnet/agent`:
+With the default installed layout (`/var/lib/friendsnet/agent`, or `$FN_DIR` when
+overridden):
 
 | Path | Mode | Contents |
 | --- | --- | --- |

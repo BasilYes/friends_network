@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"runtime"
@@ -25,11 +26,19 @@ func main() {
 	}
 }
 
+const defaultAgentDir = "/var/lib/friendsnet/agent"
+
+// defaultDirBase holds the built-in agent directory used when FN_DIR is unset.
+// Production initializes it to defaultAgentDir; only tests override it so CLI
+// flows can run against temporary directories. Because it is a package-level
+// variable, tests that mutate it must not use t.Parallel.
+var defaultDirBase = defaultAgentDir
+
 func defaultDir() string {
 	if v := os.Getenv("FN_DIR"); v != "" {
 		return v
 	}
-	return "./data/fn"
+	return defaultDirBase
 }
 
 func run(args []string) error {
@@ -65,8 +74,10 @@ func run(args []string) error {
 	}
 }
 
-func usage() {
-	fmt.Fprintln(os.Stderr, `fn - friendsnet device agent
+func usage() { usageTo(os.Stderr) }
+
+func usageTo(w io.Writer) {
+	fmt.Fprintf(w, `fn - friendsnet device agent
 
 Usage:
   fn version
@@ -81,7 +92,8 @@ Usage:
   fn expose rm --network NET --service NAME
   fn expose rm --network NET --port N
 
-The agent directory defaults to $FN_DIR or ./data/fn.`)
+The agent directory defaults to $FN_DIR or %s.
+`, defaultAgentDir)
 }
 
 func open(dir string) (*agent.Agent, error) { return agent.Open(dir) }

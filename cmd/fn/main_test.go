@@ -1,11 +1,14 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +16,10 @@ import (
 	"github.com/basilyes/friends_network/internal/agent"
 	"github.com/basilyes/friends_network/internal/agentconfig"
 	"github.com/basilyes/friends_network/internal/apiv1"
+	"github.com/basilyes/friends_network/internal/hostwire"
+	"github.com/basilyes/friends_network/internal/ids"
 	"github.com/basilyes/friends_network/internal/invite"
+	"github.com/basilyes/friends_network/internal/pki"
 )
 
 // deadLoopbackAddr returns a loopback address with nothing listening on it.
@@ -34,14 +40,26 @@ func deadLoopbackAddr(t *testing.T) string {
 // printed.
 func captureStdout(t *testing.T, fn func()) string {
 	t.Helper()
+	return captureWriter(t, &os.Stdout, fn)
+}
+
+// captureStderr runs fn with os.Stderr replaced by a pipe and returns what it
+// printed.
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	return captureWriter(t, &os.Stderr, fn)
+}
+
+func captureWriter(t *testing.T, target **os.File, fn func()) string {
+	t.Helper()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := os.Stdout
-	os.Stdout = w
+	old := *target
+	*target = w
 	defer func() {
-		os.Stdout = old
+		*target = old
 		w.Close()
 	}()
 	done := make(chan string, 1)
@@ -153,14 +171,383 @@ func seedAgent(t *testing.T, mutate func(a *agent.Agent)) string {
 	return dir
 }
 
+// setDefaultDirBase points the built-in default directory at dir with FN_DIR
+// unset, restoring the production value when the test ends.
+func setDefaultDirBase(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("FN_DIR", "")
+	old := defaultDirBase
+	defaultDirBase = dir
+	t.Cleanup(func() { defaultDirBase = old })
+}
+
 func TestDefaultDirHonorsEnv(t *testing.T) {
+	old := defaultDirBase
+	t.Cleanup(func() { defaultDirBase = old })
+	if old != defaultAgentDir {
+		t.Fatalf("defaultDirBase initialized to %q, want %q", old, defaultAgentDir)
+	}
+
+	t.Setenv("FN_DIR", "")
+	if got := defaultDir(); got != defaultAgentDir {
+		t.Fatalf("defaultDir() = %q, want %q", got, defaultAgentDir)
+	}
 	t.Setenv("FN_DIR", "/srv/fn")
 	if got := defaultDir(); got != "/srv/fn" {
 		t.Fatalf("defaultDir() = %q, want FN_DIR", got)
 	}
+}
+
+func TestDefaultDirMatchesInstalledUnitDataDir(t *testing.T) {
+	old := defaultDirBase
+	t.Cleanup(func() { defaultDirBase = old })
+	if old != defaultAgentDir {
+		t.Fatalf("defaultDirBase initialized to %q, want %q", old, defaultAgentDir)
+	}
 	t.Setenv("FN_DIR", "")
-	if got, want := defaultDir(), "./data/fn"; got != want {
-		t.Fatalf("defaultDir() = %q, want %q", got, want)
+
+	tmpl, err := os.ReadFile(filepath.Join("..", "..", "deploy", "systemd", "friendsnet-agent.service.in"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(tmpl), "ExecStart=@BINARY@ daemon --dir @DATA_DIR@") {
+		t.Fatalf("agent unit template does not run daemon with --dir @DATA_DIR@:\n%s", tmpl)
+	}
+
+	install, err := os.ReadFile(filepath.Join("..", "..", "deploy", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := regexp.MustCompile(`"@DATA_DIR@"\s+(/\S+)`).FindAllStringSubmatch(string(install), -1)
+	if len(matches) == 0 {
+		t.Fatal("deploy/install.sh does not render @DATA_DIR@")
+	}
+	for _, m := range matches {
+		if m[1] != defaultAgentDir {
+			t.Fatalf("deploy/install.sh renders @DATA_DIR@ as %q, want %q", m[1], defaultAgentDir)
+		}
+	}
+	if got := defaultDir(); got != defaultAgentDir {
+		t.Fatalf("defaultDir() = %q, installer renders @DATA_DIR@ as %q", got, defaultAgentDir)
+	}
+
+	usageText := captureStderr(t, func() { usage() })
+	if !strings.Contains(usageText, defaultAgentDir) || !strings.Contains(usageText, "$FN_DIR") {
+		t.Fatalf("usage() does not document the default directory %q with $FN_DIR:\n%s", defaultAgentDir, usageText)
+	}
+
+	for _, rel := range []string{
+		filepath.Join("..", "..", "docs", "units", "fn", "calls", "cli.md"),
+		filepath.Join("..", "..", "docs", "units", "fn", "setup.md"),
+	} {
+		doc, err := os.ReadFile(rel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(doc), defaultAgentDir) {
+			t.Fatalf("%s does not document the default directory %q", rel, defaultAgentDir)
+		}
+	}
+}
+
+// startTransferFake serves every connection with handle, mimicking a
+// lighthouse transfer endpoint.
+func startTransferFake(t *testing.T, handle func(conn net.Conn)) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go handle(conn)
+		}
+	}()
+	t.Cleanup(func() { ln.Close() })
+	return ln.Addr().String()
+}
+
+// sealStateEntry signs and encrypts st the way the provider does, so the
+// agent's enrollment client can open it.
+func sealStateEntry(t *testing.T, cp *pki.ControlPlane, nebPub []byte, devKey string, st *apiv1.State, revision int64) *apiv1.HostEntry {
+	t.Helper()
+	plain, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostID := st.Membership.HostID
+	aad := pki.StateEnvelopeAAD(st.ProviderID, st.NetworkID, hostID, devKey, revision)
+	box, err := pki.SealTo(nebPub, plain, aad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := apiv1.StateEnvelope{ProviderID: st.ProviderID, NetworkID: st.NetworkID, HostID: hostID,
+		DeviceKey: devKey, Revision: revision, StateID: pki.StateID(box.Ciphertext),
+		EphemeralPublicKey: box.EphemeralPublicKey, Nonce: box.Nonce, Ciphertext: box.Ciphertext}
+	sig, err := cp.Sign([]byte(pki.StateEnvelopeCanonical(env)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Signature = base64.StdEncoding.EncodeToString(sig)
+	return &apiv1.HostEntry{DeviceKey: devKey, HostID: hostID, Revision: revision, StateID: env.StateID,
+		IssuedAt: time.Now(), Envelope: env}
+}
+
+// startEnrollFake starts a minimal fake lighthouse that answers an enrollment
+// with st and returns the matching invite and encoded link.
+func startEnrollFake(t *testing.T, st *apiv1.State) (*apiv1.Invite, string) {
+	t.Helper()
+	master, err := pki.NewMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := pki.NewControlPlane("alice", master, time.Now().Add(-time.Minute), time.Now().AddDate(1, 0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	invPub, invPriv, err := pki.GenerateNebulaKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.ControlPlaneFingerprint = "sha256:cp"
+	st.ControlPlanePublicKey = cp.SigningPublicKey()
+	inv := &apiv1.Invite{
+		APIVersion: apiv1.Version, Token: "tok-join", ProviderID: st.ProviderID, ProviderName: st.ProviderName,
+		NetworkID: st.NetworkID, NetworkName: st.NetworkName,
+		ControlPlaneFingerprint: "sha256:cp", ControlPlanePublicKey: cp.SigningPublicKey(),
+		InviteEncryptionPublicKey: base64.StdEncoding.EncodeToString(invPub),
+		CAFingerprint:             "sha256:ca",
+		TransferEndpoints:         []apiv1.TransferEndpoint{{LighthouseID: "lh", Address: "127.0.0.1:1"}},
+		ExpiresAt:                 time.Now().Add(time.Hour),
+	}
+	addr := startTransferFake(t, func(conn net.Conn) {
+		defer conn.Close()
+		var auth apiv1.HostAuth
+		if err := hostwire.ReadJSON(conn, &auth); err != nil {
+			return
+		}
+		blob, err := hostwire.ReadBlob(conn)
+		if err != nil {
+			return
+		}
+		var box apiv1.SealedBox
+		if err := json.Unmarshal(blob, &box); err != nil {
+			return
+		}
+		plain, err := pki.OpenBox(invPriv, box, pki.InviteAcceptanceAAD(inv.ProviderID, inv.NetworkID, ids.HashToken(inv.Token)))
+		if err != nil {
+			return
+		}
+		var acc apiv1.InviteAcceptance
+		if err := apiv1.DecodeStrictBytes(plain, &acc); err != nil {
+			return
+		}
+		nebPub, err := pki.ParseNebulaPublicPEM([]byte(acc.NebulaPublicKey))
+		if err != nil {
+			return
+		}
+		entry := sealStateEntry(t, cp, nebPub, acc.DevicePublicKey, st, st.Revision)
+		resultPlain, err := json.Marshal(apiv1.EnrollmentResult{OK: true, Entry: entry})
+		if err != nil {
+			return
+		}
+		sealed, err := pki.SealTo(nebPub, resultPlain, pki.EnrollmentResultAAD(acc.DevicePublicKey))
+		if err != nil {
+			return
+		}
+		_ = hostwire.WriteJSON(conn, apiv1.EnrollmentReply{Sealed: &sealed})
+	})
+	inv.TransferEndpoints[0].Address = addr
+	link, err := invite.Encode(*inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inv, link
+}
+
+// prepareCLIJoinDir configures an agent directory with hermetic service
+// commands so a successful join does not touch systemd or Nebula.
+func prepareCLIJoinDir(t *testing.T, dir string) {
+	t.Helper()
+	a, err := agent.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Cfg.Guardrails.ConfigTestPath = "no-such-nebula-configtest-binary"
+	a.Cfg.Guardrails.EnableCommand = "true %s"
+	a.Cfg.Guardrails.DisableCommand = "true %s"
+	a.Cfg.Guardrails.ReloadCommand = "true %s"
+	a.Cfg.Guardrails.RestartCommand = "true %s"
+	a.Cfg.Guardrails.StatusCommand = "echo active"
+	if err := a.Save(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestJoinUsesDefaultDir(t *testing.T) {
+	dir := t.TempDir()
+	prepareCLIJoinDir(t, dir)
+	setDefaultDirBase(t, dir)
+	inv, link := startEnrollFake(t, cliState())
+
+	out, err := runCaptured(t, []string{"join", "--yes",
+		"--expected-cp", inv.ControlPlaneFingerprint,
+		"--expected-ca", inv.CAFingerprint, link})
+	if err != nil {
+		t.Fatalf("join failed: %v", err)
+	}
+	if !strings.Contains(out, "joined Alice/family") {
+		t.Fatalf("join output:\n%s", out)
+	}
+	cfg, err := agentconfig.Load(agentconfig.DefaultPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.FindMembership("p", "n"); !ok {
+		t.Fatalf("membership was not persisted under the default directory: %+v", cfg.Memberships)
+	}
+	if _, ok := cfg.FindProvider("p", "n"); !ok {
+		t.Fatalf("provider was not persisted under the default directory: %+v", cfg.Providers)
+	}
+	for _, rel := range []string{
+		filepath.Join("memberships", "p-n", "nebula.key"),
+		filepath.Join("memberships", "p-n", "config.yml"),
+		filepath.Join("memberships", "p-n", "host.crt"),
+		filepath.Join("memberships", "p-n", "ca.crt"),
+	} {
+		if _, statErr := os.Stat(filepath.Join(dir, rel)); statErr != nil {
+			t.Fatalf("default-directory join state %s missing: %v", rel, statErr)
+		}
+	}
+}
+
+func TestCommandsUseDefaultDirWhenDirUnset(t *testing.T) {
+	t.Run("status", func(t *testing.T) {
+		dir := seedAgent(t, nil)
+		setDefaultDirBase(t, dir)
+		out, err := runCaptured(t, []string{"status"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "Alice/family") {
+			t.Fatalf("status did not read the default directory:\n%s", out)
+		}
+	})
+	t.Run("provider ls", func(t *testing.T) {
+		dir := seedAgent(t, nil)
+		setDefaultDirBase(t, dir)
+		out, err := runCaptured(t, []string{"provider", "ls"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "Alice") {
+			t.Fatalf("provider ls did not read the default directory:\n%s", out)
+		}
+	})
+	t.Run("sync", func(t *testing.T) {
+		dead := deadLoopbackAddr(t)
+		dir := seedAgent(t, func(a *agent.Agent) {
+			a.Cfg.Providers[0].TransferEndpoints = []apiv1.TransferEndpoint{{LighthouseID: "lh", Address: dead}}
+		})
+		setDefaultDirBase(t, dir)
+		out, err := runCaptured(t, []string{"sync"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "p-n\tprovider unreachable") {
+			t.Fatalf("sync did not read the default directory:\n%s", out)
+		}
+	})
+	t.Run("leave", func(t *testing.T) {
+		dir := seedAgent(t, func(a *agent.Agent) {
+			a.Cfg.Guardrails.DisableCommand = "true %s"
+		})
+		setDefaultDirBase(t, dir)
+		out, err := runCaptured(t, []string{"leave", "Alice/family"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "left Alice/family") {
+			t.Fatalf("leave did not read the default directory:\n%s", out)
+		}
+	})
+	t.Run("expose", func(t *testing.T) {
+		dir := seedAgent(t, func(a *agent.Agent) {
+			a.Cfg.Guardrails.ConfigTestPath = "no-such-nebula-configtest-binary"
+			a.Cfg.Guardrails.ReloadCommand = "true %s"
+			a.Cfg.Guardrails.RestartCommand = "true %s"
+			a.Cfg.Guardrails.EnableCommand = "true %s"
+			a.Cfg.Guardrails.DisableCommand = "true %s"
+			a.Cfg.Guardrails.StatusCommand = "echo active"
+		})
+		setDefaultDirBase(t, dir)
+		out, err := runCaptured(t, []string{"expose", "add", "--network", "family",
+			"--service", "ssh", "--port", "22", "--allow", "friends"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "exposure added and applied") {
+			t.Fatalf("expose did not read the default directory:\n%s", out)
+		}
+	})
+}
+
+func TestDirFlagOverridesEnv(t *testing.T) {
+	flagDir := seedAgent(t, nil)
+	envDir := t.TempDir()
+	t.Setenv("FN_DIR", envDir)
+	old := defaultDirBase
+	defaultDirBase = t.TempDir()
+	t.Cleanup(func() { defaultDirBase = old })
+
+	out, err := runCaptured(t, []string{"status", "--dir", flagDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Alice/family") {
+		t.Fatalf("--dir did not override FN_DIR:\n%s", out)
+	}
+	if _, statErr := os.Stat(filepath.Join(envDir, "config.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("FN_DIR directory was touched despite --dir: %v", statErr)
+	}
+}
+
+func TestUnusableDefaultDirFailsWithoutCwdFallback(t *testing.T) {
+	cwd := t.TempDir()
+	isRoot := os.Geteuid() == 0
+	var target string
+	if isRoot {
+		// Root bypasses permission bits, so block directory creation with a
+		// regular-file parent instead of a read-only directory.
+		block := filepath.Join(t.TempDir(), "not-a-directory")
+		if err := os.WriteFile(block, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		target = filepath.Join(block, "agent")
+	} else {
+		parent := t.TempDir()
+		if err := os.Chmod(parent, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+		target = filepath.Join(parent, "agent")
+	}
+	setDefaultDirBase(t, target)
+	t.Chdir(cwd)
+
+	err := run([]string{"status"})
+	if err == nil {
+		t.Fatal("status succeeded with an unusable default agent directory")
+	}
+	if !isRoot && !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("status error = %v, want a permission error", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(cwd, "data", "fn")); !os.IsNotExist(statErr) {
+		t.Fatalf("status created a CWD-relative ./data/fn directory: %v", statErr)
 	}
 }
 

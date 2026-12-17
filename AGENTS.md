@@ -40,10 +40,10 @@ make dist-lighthouse  # offline lighthouse bundles under dist/ (cleans stale lig
   `~/.local/share/friendsnet/provider`) with the admin listener at
   `127.0.0.1:8444` served over HTTPS (`admin_tls: true`; an omitted legacy key
   also means HTTPS); lighthouse state is
-  `$XDG_DATA_HOME/friendsnet/lighthouse`; the agent stays at
-  `FN_DIR=./data/fn` / `/var/lib/friendsnet/agent`. `FND_DIR`, `FNL_DIR`, and
-  `--dir` override. `FRIENDSNET_MASTER_KEY` can override the provider master key
-  file.
+  `$XDG_DATA_HOME/friendsnet/lighthouse`; the agent defaults to `$FN_DIR` when
+  set, else `/var/lib/friendsnet/agent`. `FND_DIR`/`FNL_DIR` override the
+  provider/lighthouse defaults, and `--dir` overrides any component.
+  `FRIENDSNET_MASTER_KEY` can override the provider master key file.
 - Provider and lighthouse run as unprivileged systemd **user** services whose
   units are rendered from `deploy/systemd/*.service.in` by the release bundle
   installer (`install.sh`). `fnd init` and `fnl serve` create state only and

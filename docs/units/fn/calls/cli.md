@@ -8,9 +8,10 @@ Processes: processes/enrollment.md, processes/exposure.md, processes/reconciliat
 interface is this CLI plus the files under its directory. Commands that touch a
 membership may reach the network; the rest are local.
 
-The default directory is `$FN_DIR` or `./data/fn`; every command accepts
-`--dir DIR`. The installed system unit runs with `--dir /var/lib/friendsnet/agent`.
-Errors print `fn: <error>` to stderr and exit `1`.
+The default directory is `$FN_DIR` when set, else `/var/lib/friendsnet/agent`;
+every command accepts `--dir DIR`, which overrides both. The installed system
+unit runs with `--dir /var/lib/friendsnet/agent`. `fnd` and `fnl` keep their
+user-owned XDG defaults. Errors print `fn: <error>` to stderr and exit `1`.
 
 Configuration changes (`join`, `leave`, `expose add`, and `expose rm`) reload
 and merge into the latest files under advisory locks: `config.lock` for

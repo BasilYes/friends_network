@@ -63,7 +63,7 @@ Initialization writes `"admin_tls": true` into `config.json` so the default
 transport is explicit. It prints the provider ID, control-plane fingerprint,
 admin password, and TOTP secret once. Save them; the password is stored only as
 a hash. The master key is written to `master.key` with mode `0600`. It also
-prints the device-side `fn join` command; it never installs, enables, or runs
+prints the device-side `sudo fn join` command; it never installs, enables, or runs
 the agent.
 
 Re-running against an initialized directory keeps its identity and prints the
@@ -243,7 +243,7 @@ fnd network create --name family
 fnd lighthouse claim --network family 'friendsnet-lighthouse://claim?...'
 fnd invite create --network family
 # on the device:
-fn join <invite-url> --expected-cp <fingerprint> --expected-ca <ca-fingerprint>
+sudo fn join <invite-url> --expected-cp <fingerprint> --expected-ca <ca-fingerprint>
 ```
 
 The console can perform the same network, claim, and invite actions in a

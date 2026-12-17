@@ -15,7 +15,6 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=true
-ReadWritePaths=@DATA_DIR@/memberships/%i
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 DeviceAllow=/dev/net/tun rw
 

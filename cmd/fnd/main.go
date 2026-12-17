@@ -224,7 +224,7 @@ func printProviderNextSteps(out io.Writer, fingerprint string) {
 	fmt.Fprintln(out, "Next steps:")
 	fmt.Fprintln(out, "  1. Create a network:  fnd network create --name family")
 	fmt.Fprintln(out, "  2. Create an invite:  fnd invite create --network family")
-	fmt.Fprintf(out, "  3. On a device:       fn join <invite-url> --expected-cp %s --expected-ca <ca-fingerprint>\n", fingerprint)
+	fmt.Fprintf(out, "  3. On a device:       sudo fn join <invite-url> --expected-cp %s --expected-ca <ca-fingerprint>\n", fingerprint)
 }
 
 func cmdServe(args []string) error {

@@ -454,11 +454,11 @@ run_root_fn() {
 	if run_system_manager friendsnet-agent.service; then
 		echo "Installed fn at $root_prefix/bin/fn"
 		echo "Installed friendsnet-agent.service and friendsnet-nebula@.service in $unit_dir"
-		echo "friendsnet-agent.service is enabled and running; join a device with: fn join <invite-url>"
+		echo "friendsnet-agent.service is enabled and running; join a device with: sudo fn join <invite-url>"
 	else
 		echo "Installed fn at $root_prefix/bin/fn"
 		echo "Installed friendsnet-agent.service and friendsnet-nebula@.service in $unit_dir"
-		echo "friendsnet-agent.service is installed but not enabled or started; enable and start it before joining a device with: fn join <invite-url>"
+		echo "friendsnet-agent.service is installed but not enabled or started; enable and start it before joining a device with: sudo fn join <invite-url>"
 	fi
 }
 

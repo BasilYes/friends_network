@@ -24,6 +24,11 @@ The root `fn` phase detects `nebula` through `NEBULA_BIN`, `--nebula-bin`, or
 `command -v nebula`, falling back to `/usr/bin/nebula`. It warns when the
 executable is missing but still completes the install using that fallback path.
 
+Every `fn` command defaults to `$FN_DIR` when set, else
+`/var/lib/friendsnet/agent`, matching the installed agent and Nebula units;
+`--dir DIR` overrides both. Use the same `--dir` or `FN_DIR` value consistently
+for custom deployments. `fnd` and `fnl` keep their user-owned XDG defaults.
+
 It installs `fn` into `/usr/local/bin` (unless `PREFIX` is set), renders
 `friendsnet-agent.service` and `friendsnet-nebula@.service` into
 `/etc/systemd/system` with the detected Nebula path (unless `UNITDIR` is set),
@@ -39,7 +44,9 @@ is applied.
 sudo fn join 'friendsnet://join#...'
 ```
 
-Interactive join displays the provider, network, control-plane pin, CA
+`fn join` writes to `/var/lib/friendsnet/agent` by default (or `$FN_DIR`, or
+`--dir DIR`), matching the installed system units, so it can be run from any
+working directory. Interactive join displays the provider, network, control-plane pin, CA
 fingerprint, transfer endpoints, proposed name, and proposed groups before asking
 for confirmation. Non-interactive join requires both expected pins:
 
@@ -83,7 +90,14 @@ with backoff.
 
 The agent unit drops capabilities to `CAP_NET_ADMIN`, `CAP_NET_BIND_SERVICE`, and
 `CAP_NET_RAW`, uses `ProtectSystem=full`, `ProtectHome=true`, and a
-`StateDirectory`. The Nebula template additionally allows `/dev/net/tun`.
+`StateDirectory`. The Nebula template retains `ProtectSystem=full`,
+`ProtectHome=true`, `PrivateTmp=true`, `NoNewPrivileges=true`, capability
+bounding (`CAP_NET_ADMIN`, `CAP_NET_BIND_SERVICE`, `CAP_NET_RAW`) with ambient
+`CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`,
+`RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`, and
+`DeviceAllow=/dev/net/tun rw`. It declares no path-restricted `ReadWritePaths=`
+entries, so a missing membership directory is reported by Nebula instead of
+failing systemd mount-namespacing setup.
 
 ## Guardrails
 

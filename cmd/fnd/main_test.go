@@ -185,8 +185,8 @@ func TestInitPrintsAgentGuidance(t *testing.T) {
 	if err := runInit([]string{"--dir", dir, "--password", "password123", "--yes"}, strings.NewReader(""), &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "fn join") {
-		t.Fatalf("init output missing agent guidance %q:\n%s", "fn join", out.String())
+	if !strings.Contains(out.String(), "sudo fn join") {
+		t.Fatalf("init output missing agent guidance %q:\n%s", "sudo fn join", out.String())
 	}
 	if strings.Contains(out.String(), "systemctl start friendsnet-agent") {
 		t.Fatalf("init output still asks to start the agent manually:\n%s", out.String())

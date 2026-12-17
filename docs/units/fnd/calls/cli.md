@@ -28,7 +28,7 @@ password hash, and the TOTP secret. Defaults: name `friendsnet`, admin address
 `127.0.0.1:8444`, admin TLS enabled (`"admin_tls": true`, served with a
 self-signed certificate generated on first `serve`), a generated password. It
 prints the provider ID, control-plane fingerprint, one-time admin password,
-one-time TOTP secret, and next steps including the device `fn join` command. It
+one-time TOTP secret, and next steps including the device `sudo fn join` command. It
 never installs, enables, or runs the agent, and it does not touch systemd; the
 release bundle installer owns the provider's systemd user unit.
 Re-running it against an existing directory keeps the identity and prints the

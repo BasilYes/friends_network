@@ -14,6 +14,12 @@ assert_contains() {
 	grep -q -- "$2" "$1" || fail "$3 (missing '$2' in $1)"
 }
 
+assert_not_contains() {
+	if grep -q -- "$2" "$1"; then
+		fail "$3 (unexpected '$2' in $1)"
+	fi
+}
+
 assert_file() {
 	[ -f "$1" ] || fail "missing expected file $1"
 }
@@ -176,13 +182,22 @@ assert_file "$AGENT_UNIT"
 assert_file "$NEBULA_UNIT"
 assert_contains "$AGENT_UNIT" "ExecStart=$H/prefix/bin/fn daemon --dir /var/lib/friendsnet/agent --interval 60" "agent unit"
 assert_contains "$NEBULA_UNIT" "ExecStart=$ROOT/nebula-bin -config /var/lib/friendsnet/agent/memberships/%i/config.yml" "nebula unit detected path"
+assert_not_contains "$NEBULA_UNIT" "ReadWritePaths=" "nebula unit has no path-restricted ReadWritePaths"
+assert_contains "$NEBULA_UNIT" "ProtectSystem=full" "nebula unit ProtectSystem"
+assert_contains "$NEBULA_UNIT" "ProtectHome=true" "nebula unit ProtectHome"
+assert_contains "$NEBULA_UNIT" "PrivateTmp=true" "nebula unit PrivateTmp"
+assert_contains "$NEBULA_UNIT" "CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW" "nebula unit capability bounding"
+assert_contains "$NEBULA_UNIT" "AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE" "nebula unit ambient capabilities"
+assert_contains "$NEBULA_UNIT" "NoNewPrivileges=true" "nebula unit NoNewPrivileges"
+assert_contains "$NEBULA_UNIT" "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK" "nebula unit address families"
+assert_contains "$NEBULA_UNIT" "DeviceAllow=/dev/net/tun rw" "nebula unit TUN access"
 assert_contains "$LOG" "systemctl daemon-reload" "system manager reload"
 assert_contains "$LOG" "systemctl enable --now friendsnet-agent.service" "agent enable and start"
 if grep -Eq 'systemctl (--user )?start' "$LOG"; then
 	fail "root installer used an explicit start command"
 fi
 assert_contains "$ROOT/rootfn.out" "friendsnet-agent.service is enabled and running" "root success wording"
-assert_contains "$ROOT/rootfn.out" "fn join <invite-url>" "root join guidance"
+assert_contains "$ROOT/rootfn.out" "sudo fn join <invite-url>" "root join guidance"
 
 # Missing Nebula warns, still installs, and uses the configured path.
 H="$ROOT/home-root-fn-missing"
@@ -212,7 +227,7 @@ assert_contains "$ROOT/rootnosystemctl.out" "friendsnet-agent.service is install
 if grep -q "friendsnet-agent.service is enabled and running" "$ROOT/rootnosystemctl.out"; then
 	fail "root installer claimed the agent is running without systemctl"
 fi
-assert_contains "$ROOT/rootnosystemctl.out" "fn join <invite-url>" "root join guidance without systemctl"
+assert_contains "$ROOT/rootnosystemctl.out" "sudo fn join <invite-url>" "root join guidance without systemctl"
 
 # Failing systemctl also avoids claiming the agent is enabled and running.
 H="$ROOT/home-root-fn-systemctl-fail"
@@ -233,7 +248,7 @@ assert_contains "$ROOT/rootfail.out" "friendsnet-agent.service is installed but 
 if grep -q "friendsnet-agent.service is enabled and running" "$ROOT/rootfail.out"; then
 	fail "root installer claimed the agent is running after systemctl failure"
 fi
-assert_contains "$ROOT/rootfail.out" "fn join <invite-url>" "root join guidance on systemctl failure"
+assert_contains "$ROOT/rootfail.out" "sudo fn join <invite-url>" "root join guidance on systemctl failure"
 
 # When the host has no Nebula at all, detection falls back to /usr/bin/nebula.
 if [ ! -x /usr/bin/nebula ]; then
