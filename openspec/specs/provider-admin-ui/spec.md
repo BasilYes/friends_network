@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the provider's loopback browser console: how it orients an administrator, how it organizes networks, hosts, lighthouses, invites, audit, and identity, and which administrator operations can be completed without the CLI.
+Defines the provider's browser console: how it orients an administrator, how it organizes networks, hosts, lighthouses, invites, audit, and identity, and which administrator operations can be completed without the CLI.
 
 ## Requirements
 
