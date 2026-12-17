@@ -14,11 +14,23 @@ import (
 )
 
 // newAdminConsole builds the loopback console around a fresh service without
-// starting any listener. The returned handler carries the security-header
-// wrapper, exactly like the served admin listener.
+// starting any listener. Console tests that are not about TLS model the
+// explicit plaintext loopback opt-out; transport tests configure a separate
+// console with newAdminConsoleWithConfig.
 func newAdminConsole(t *testing.T) (*Service, *Server, http.Handler) {
 	t.Helper()
+	return newAdminConsoleWithConfig(t, func(c *Config) {
+		c.AdminTLS = boolRef(false)
+		c.AdminPublicURL = ""
+	})
+}
+
+func newAdminConsoleWithConfig(t *testing.T, configure func(*Config)) (*Service, *Server, http.Handler) {
+	t.Helper()
 	svc := newTestService(t)
+	if configure != nil {
+		configure(svc.Config())
+	}
 	srv, err := NewServer(svc)
 	if err != nil {
 		t.Fatal(err)

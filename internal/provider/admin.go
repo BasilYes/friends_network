@@ -28,9 +28,9 @@ const (
 )
 
 // adminRoutes registers the console's route table on mux. The console is the
-// only listener the provider owns, and it binds loopback only. All
-// authenticated rendering happens on the single console page; the other
-// authenticated routes are the form POST endpoints.
+// only listener the provider owns; its bind address and transport are
+// configured in config.json. All authenticated rendering happens on the single
+// console page; the other authenticated routes are the form POST endpoints.
 func (s *Server) adminRoutes(mux *http.ServeMux) {
 	// Public: sign-in and the self-contained console assets.
 	mux.HandleFunc("GET /login", s.handleLogin)
@@ -218,7 +218,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: id, Path: "/", HttpOnly: true, Secure: s.effectiveHTTPS(), SameSite: http.SameSiteStrictMode})
 	_ = s.svc.store.Audit(r.Context(), "admin", "admin.login", rec.ID, map[string]any{"result": "ok", "ip": ip})
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -227,7 +227,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		_ = s.svc.store.RevokeSession(r.Context(), c.Value)
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.effectiveHTTPS(), SameSite: http.SameSiteStrictMode})
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 

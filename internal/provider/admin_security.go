@@ -18,7 +18,8 @@ const consoleCSP = "default-src 'self'; script-src 'self'; style-src 'self'; " +
 	"base-uri 'none'; object-src 'none'"
 
 // secureHeaders wraps the whole console, including sign-in and static
-// assets, with the administrative response hardening headers.
+// assets, with the administrative response hardening headers. HSTS is sent
+// only when the effective connection is HTTPS.
 func (s *Server) secureHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -26,22 +27,26 @@ func (s *Server) secureHeaders(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
+		if s.effectiveHTTPS() {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
 
 // checkOrigin rejects a state-changing request whose Origin header names
-// another origin. Requests without an Origin header proceed; the admin
-// listener is loopback, so a present Origin is either the console itself or
-// a cross-site attempt. The console mandates a no-referrer policy, so
-// browsers send the opaque origin "null" on same-origin form posts; that is
-// accepted only when Fetch Metadata confirms Sec-Fetch-Site: same-origin.
+// another origin. Requests without an Origin header proceed. A present
+// Origin is compared against the effective console origin: the configured
+// admin_public_url when set, otherwise the effective scheme and request Host.
+// The console mandates a no-referrer policy, so browsers send the opaque
+// origin "null" on same-origin form posts; that is accepted only when Fetch
+// Metadata confirms Sec-Fetch-Site: same-origin.
 func (s *Server) checkOrigin(w http.ResponseWriter, r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
 		return true
 	}
-	if strings.EqualFold(origin, "http://"+r.Host) {
+	if got, ok := normalizeOriginHeader(origin); ok && got == s.effectiveOrigin(r) {
 		return true
 	}
 	if strings.EqualFold(origin, "null") && strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "same-origin") {

@@ -987,6 +987,49 @@ func (s *Store) UpdateProviderControlPlane(ctx context.Context, id, certPEM stri
 	return err
 }
 
+// AdminTLSCertRecord is the stored provider administration certificate. The
+// private key is encrypted with the master key; SANs is the normalized desired
+// set used to decide whether the certificate can be reused.
+type AdminTLSCertRecord struct {
+	CertPEM string
+	KeyEnc  []byte
+	SANs    []string
+}
+
+// GetAdminTLSCert returns the stored administration certificate record on the
+// singleton provider row.
+func (s *Store) GetAdminTLSCert(ctx context.Context) (*AdminTLSCertRecord, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT admin_tls_cert_pem,COALESCE(admin_tls_key_enc,X''),admin_tls_sans_json FROM providers LIMIT 1`)
+	var rec AdminTLSCertRecord
+	var sans string
+	if err := row.Scan(&rec.CertPEM, &rec.KeyEnc, &sans); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	rec.SANs = parseList(sans)
+	return &rec, nil
+}
+
+// SaveAdminTLSCert stores the administration certificate record on the
+// singleton provider row.
+func (s *Store) SaveAdminTLSCert(ctx context.Context, rec AdminTLSCertRecord) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE providers SET admin_tls_cert_pem=?,admin_tls_key_enc=?,admin_tls_sans_json=?`,
+		rec.CertPEM, rec.KeyEnc, jsonList(rec.SANs))
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // RevokeUnusedInvites revokes every unused invite across the provider.
 func (s *Store) RevokeUnusedInvites(ctx context.Context, providerID string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE invites SET revoked_at=?,enc_priv_key=NULL,enc_pub_key=''

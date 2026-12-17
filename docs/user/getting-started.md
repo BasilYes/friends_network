@@ -46,7 +46,12 @@ Then start the installed user unit:
 systemctl --user start friendsnet-provider.service
 ```
 
-The provider is reachable only at its loopback console. See
+The provider's admin console listens on the configured admin address
+(`127.0.0.1:8444` by default) and serves HTTPS with a self-signed certificate by
+default. `fnd serve` prints the URL, certificate fingerprint, and SANs; verify
+the fingerprint before accepting the certificate in a browser. Plain HTTP is
+limited to loopback or to a non-loopback listener behind an HTTPS reverse proxy
+configured with `admin_public_url`. See
 [../units/fnd/setup.md](../units/fnd/setup.md).
 
 ## 4. Create a network

@@ -6,9 +6,12 @@ audit, and lighthouse registrations.
 
 ## Boundaries
 
-- **No device listener.** The provider binds exactly one listener: the loopback
-  admin console (`127.0.0.1:8444` by default). There is no host-facing API, no
-  inbound host port, and no provider TLS a device can dial.
+- **No device listener.** The provider binds exactly one listener: its
+  administration console on the configured `admin_addr` (`127.0.0.1:8444` by
+  default). It serves HTTPS by default with an auto-generated self-signed
+  certificate; explicit plaintext is allowed only on loopback or behind an
+  HTTPS reverse proxy identified by `admin_public_url`. There is no host-facing
+  API, no inbound host port, and no provider device TLS a device can dial.
 - **Publish-only peer.** The provider connects outbound to lighthouses, publishes
   provider-signed, host-encrypted state, and receives only observations and
   invitation-relay streams on those outbound tunnels.
@@ -18,9 +21,9 @@ audit, and lighthouse registrations.
 - **Unprivileged by default.** The provider runs as the invoking user from
   `$XDG_DATA_HOME/friendsnet/provider`; the release bundle installer writes the
   systemd user unit, and `fnd init` only creates state.
-- **All secrets are local.** `master.key` unwraps the CA and control-plane
-  private keys. Neither the database nor a backup without the master key can
-  sign anything.
+- **All secrets are local.** `master.key` unwraps the CA, control-plane, and
+  admin TLS private keys. Neither the database nor a backup without the master
+  key can sign anything or serve the stored admin TLS identity.
 
 ## Pages
 
@@ -28,8 +31,8 @@ audit, and lighthouse registrations.
 - [state.md](state.md) — directory layout, database tables, key protection,
   concurrency, backup semantics.
 - [calls/cli.md](calls/cli.md) — every `fnd` command.
-- [calls/admin-http.md](calls/admin-http.md) — the loopback console and its 19
-  routes.
+- [calls/admin-http.md](calls/admin-http.md) — the admin console (HTTPS by
+  default) and its 19 routes.
 - [calls/relay-reply.md](calls/relay-reply.md) — the provider end of enrollment.
 
 The provider's place in the control plane is shown in

@@ -25,11 +25,12 @@ fnd init [--dir DIR] [--name NAME] [--password PASSWORD] \
 
 Creates `master.key`, `config.json`, the control-plane identity, the admin
 password hash, and the TOTP secret. Defaults: name `friendsnet`, admin address
-`127.0.0.1:8444`, a generated password. It prints the provider ID,
-control-plane fingerprint, one-time admin password, one-time TOTP secret, and
-next steps including the device `fn join` command. It never installs, enables,
-or runs the agent, and it does not touch systemd; the release bundle installer
-owns the provider's systemd user unit.
+`127.0.0.1:8444`, admin TLS enabled (`"admin_tls": true`, served with a
+self-signed certificate generated on first `serve`), a generated password. It
+prints the provider ID, control-plane fingerprint, one-time admin password,
+one-time TOTP secret, and next steps including the device `fn join` command. It
+never installs, enables, or runs the agent, and it does not touch systemd; the
+release bundle installer owns the provider's systemd user unit.
 Re-running it against an existing directory keeps the identity and prints the
 same next steps; it cannot reprint credentials. A provider directory defaults to
 the XDG path above.
@@ -40,10 +41,18 @@ the XDG path above.
 fnd serve [--dir DIR]
 ```
 
-Opens the provider, prints its name, ID, fingerprint, and admin URL, then serves
-the loopback console, reconnects every registered lighthouse, publishes a
+Validates the configured admin transport; with HTTPS enabled, loads the stored
+self-signed admin certificate or generates and saves one when missing, expired,
+or its SAN set changed. It prints the provider name, ID, control-plane
+fingerprint, and admin URL — `https://` with the certificate fingerprint and SAN
+summary, plus a generated/regenerated note, or `http://` with a plaintext
+warning when `admin_tls` is `false` — then serves the admin console on the
+configured listener, reconnects every registered lighthouse, publishes a
 snapshot per host, pushes revisioned updates, receives observations and relay
 streams, and runs the renewal maintenance loop. Migrations run here on open.
+Plain HTTP is refused on a non-loopback bind unless `admin_public_url` is an
+`https://` origin. Transport changes are made in `config.json` and take effect
+after restarting `serve`.
 
 ## `fnd network`
 
@@ -153,8 +162,10 @@ fnd restore --in FILE [--dir DIR]
 `backup` checkpoints the SQLite WAL and writes a mode-`0600` tar.gz containing
 `provider.db`, `master.key`, and `config.json`. `restore` refuses a directory
 that already has a provider, extracts the archive, opens it, and reports the
-restored provider. A database-only copy is unusable because CA and
-control-plane private keys are encrypted with the master key.
+restored provider. A database-only copy is unusable because CA, control-plane,
+and admin TLS private keys are encrypted with the master key; restoring
+`provider.db` with the master key preserves the stored admin TLS certificate and
+fingerprint.
 
 ## `fnd version`
 

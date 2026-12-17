@@ -51,9 +51,12 @@ Spec: `lighthouse-state-cache/spec.md`, `provider-control-plane/spec.md`.
 | CAC-02 | A newer revision replaces an entry; an older revision is ignored; equal revisions with different state IDs are rejected atomically. | I | ✅ `lighthouse.TestCacheUpdateOrderingAndConflicts` |
 | CAC-03 | A full snapshot sent on every tunnel connection converges the cache after reconnect. | I | ✅ `TestOfflineCacheAndEnrollmentRefusal` |
 | CAC-04 | Network-wide changes (groups, CA rotation, revocation, endpoints) publish every affected host. | I | ✅ `TestProviderPushRenewalAndRevocation`, provider tests |
-| CAC-05 | The provider has no device listener; only the loopback admin listener is opened. | I/C/D | ✅ `TestInitCreatesProvider`, `scripts/docker-e2e.sh` (`provider has no reachable device listener`) |
+| CAC-05 | The provider has no device listener; only the configured admin listener is opened (HTTPS by default with a stored self-signed certificate). | I/C/D | ✅ `TestInitCreatesProvider`, `TestServerRunHTTPSByDefault`, `TestServerRunPlainHTTPLoopbackOptOut`, `scripts/docker-e2e.sh` (`provider has no reachable device listener`) |
 | CAC-06 | The agent verifies the provider signature and provider/network/host/device/revision/state-ID binding before decrypting. | I | ✅ `pki.TestSealAndOpen`, `pki.TestStateEnvelopeCanonicalBindsMetadata`, agent client |
 | CAC-07 | A tampered ciphertext, wrong host Nebula key, misbound entry, or wrong state ID is rejected. | I | ✅ `pki.TestSealAndOpen` |
+| CAC-08 | The provider admin listener serves HTTPS by default and generates, stores encrypted, reuses, regenerates, and backup-preserves its self-signed certificate with the configured SAN set. | I | ✅ `TestServerRunHTTPSByDefault`, `TestAdminTLSCertificateLifecycle`, `TestBackupRestorePreservesAdminTLSCertificate`, `TestAdminTransportHTTPSByDefault` |
+| CAC-09 | Plaintext admin is allowed on loopback or on a non-loopback bind with an `https://` `admin_public_url`; non-loopback plaintext without one is refused and non-HTTPS public URLs are rejected. | I | ✅ `TestValidateAdminTransport`, `TestServerRunPlainHTTPLoopbackOptOut`, `TestServerRunNonLoopbackPlaintextWithoutPublicURLFails`, `TestAdminTransportHTTPProxyPublicURL` |
+| CAC-10 | Effective HTTPS (provider TLS or an HTTPS public URL) sets HSTS, `Secure` session cookies, and effective-origin checks; loopback plaintext sends neither HSTS nor `Secure` cookies and keeps relative console URLs. | I | ✅ `TestAdminTransportHardening`, `TestAdminOpaqueOriginUnderEffectiveHTTPS`, `TestAdminSelfRevocationClearsSecureCookie`, `TestAdminOriginCheck`, `TestAdminTransportHTTPSByDefault`, `TestAdminTransportHTTPProxyPublicURL` |
 
 ## H3. Invitations and enrollment
 
@@ -92,6 +95,8 @@ and checks:
 
 - reverse claim and operator approval
 - provider has no published device port
+- provider admin health check over HTTPS with its self-signed certificate
+  (`curl -kfsS https://127.0.0.1:8444/login`)
 - invite scope, encrypted acceptance relay, and token privacy
 - cached state and provider offline behavior
 - provider-push renewal, group changes, revocation, and blocklists

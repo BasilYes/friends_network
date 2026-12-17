@@ -4,27 +4,41 @@ Owner: fnd
 Callers: operator browser, fnd CLI (indirectly through the shared service layer)
 Processes: processes/claim.md, processes/ca-rotation.md, processes/identity-rotation.md, processes/revocation.md
 
-The provider's only listener is its loopback admin console at
-`http://127.0.0.1:8444`. It is a server-rendered single-page console plus one
-JSON status endpoint. There is no device-facing HTTP API.
+The provider's only listener is its administration console, bound to the
+configured `admin_addr` (default `127.0.0.1:8444`). It serves HTTPS at
+`https://127.0.0.1:8444` by default using a stored self-signed certificate. Plain
+HTTP is used only when `admin_tls` is explicitly `false` and the plaintext
+boundary allows it: on a loopback bind, or on a non-loopback bind fronted by an
+HTTPS reverse proxy configured with `admin_public_url`. It is a server-rendered
+single-page console plus one JSON status endpoint. There is no device-facing
+HTTP API.
 
 ## Authentication
 
 - A signed-in session is a cookie (`friendsnet_session`, HttpOnly, SameSite
-  Strict) backed by a database session row with a 12-hour expiry.
+  Strict, and `Secure` when the effective console connection is HTTPS) backed by
+  a database session row with a 12-hour expiry. Clearing the cookie on logout or
+  self-revocation keeps the same `Secure` policy.
 - `GET /login` and `POST /login` are public. Sign-in checks the admin password
   and a current TOTP code, is origin-checked, and is rate-limited to ten attempts
   per minute per remote IP. Failure renders the sign-in page with `401`.
 - Every other route requires a live session; without one, the response is a
   `303` to `/login`.
-- Every state-changing route additionally checks the request `Origin` against the
-  request host and a session-bound token submitted as the `csrf` form field. The
+- Every state-changing route additionally checks the request `Origin` against
+  the effective console origin — the configured `admin_public_url` when set,
+  otherwise the effective scheme (`https` when provider TLS is enabled, `http`
+  otherwise) and the request `Host` — and a session-bound token submitted as the
+  `csrf` form field. Proxy headers are never trusted for this origin. The
   mandatory no-referrer policy makes browsers send the opaque `Origin: null` on
   same-origin form POSTs; it is accepted only when Fetch Metadata reports
   `Sec-Fetch-Site: same-origin`, and rejected when `Sec-Fetch-Site` is missing or
   names another value.
 - The console renders its own CSS, JS, and fonts; responses carry a same-origin
-  content security policy, no framing, and no referrer.
+  content security policy, no framing, and no referrer. When the effective
+  connection is HTTPS (provider TLS enabled or `admin_public_url` is an
+  `https://` origin), responses also carry
+  `Strict-Transport-Security: max-age=31536000`. Loopback plain HTTP without an
+  HTTPS public URL sends no HSTS and no `Secure` session cookie.
 
 ## Routes
 
@@ -76,3 +90,7 @@ sign-in and asset routes.
   Requests without an `Origin` proceed for non-browser clients; the opaque
   `Origin: null` produced by the no-referrer policy is accepted only with
   same-origin Fetch Metadata.
+- **Console URLs are relative.** Navigation, form actions, redirects, and asset
+  references are relative paths with no embedded scheme or host, so the same
+  pages work over direct provider TLS, an HTTPS reverse proxy, or loopback plain
+  HTTP. Redirects return `303` with a relative `Location`.

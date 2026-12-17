@@ -3,7 +3,7 @@
 ## Repo shape
 
 - Go module `github.com/basilyes/friends_network`; three static Linux binaries:
-  - `cmd/fnd` → `fnd`: self-hosted provider (loopback admin UI, publish-only lighthouse tunnels, SQLite, CAs, invites, hosts, observed activity).
+  - `cmd/fnd` → `fnd`: self-hosted provider (admin console HTTPS by default, publish-only lighthouse tunnels, SQLite, CAs, invites, hosts, observed activity).
   - `cmd/fnl` → `fnl`: public lighthouse/transfer node (claim/tunnel listener, one public TCP port per provider, Nebula lighthouse).
   - `cmd/fn` → `fn`: Linux device agent (local key custody, reconciliation, exposure, health).
 - Main boundaries: `internal/provider`, `internal/lighthouse`, `internal/agent` + `internal/agentconfig`; shared contracts in `internal/apiv1`, `internal/pki`, `internal/signing`, `internal/tunnel`, `internal/db`.
@@ -35,9 +35,11 @@ make dist-lighthouse  # offline lighthouse bundles under dist/ (cleans stale lig
 - Provider state (`apiv1.State`) must stay free of device-local fields (paths, TUN, listen port, DNS, unsafe routes, hooks, firewall). Strict JSON decoding rejects unknown fields; do not add provider-controlled local fields.
 - Provider-supplied exposure hints are advisory only. `expose.yaml` is the sole source of truth for device exposure; edits go through `fn expose` or the agent's validation/render path.
 - `fn join --yes` must require both `--expected-cp` and `--expected-ca`; interactive join displays trust anchors before enrolling.
-- Provider directory contains `config.json`, `provider.db` (SQLite WAL), and `master.key`. CA/control-plane private keys are encrypted with the master key; a database-only backup is unusable. Use `fnd backup`/`fnd restore` for round trips.
+- Provider directory contains `config.json`, `provider.db` (SQLite WAL), and `master.key`. CA/control-plane private keys and the stored admin TLS private key are encrypted with the master key; a database-only backup is unusable. Use `fnd backup`/`fnd restore` for round trips.
 - Defaults: provider state is `$XDG_DATA_HOME/friendsnet/provider` (normally
-  `~/.local/share/friendsnet/provider`); lighthouse state is
+  `~/.local/share/friendsnet/provider`) with the admin listener at
+  `127.0.0.1:8444` served over HTTPS (`admin_tls: true`; an omitted legacy key
+  also means HTTPS); lighthouse state is
   `$XDG_DATA_HOME/friendsnet/lighthouse`; the agent stays at
   `FN_DIR=./data/fn` / `/var/lib/friendsnet/agent`. `FND_DIR`, `FNL_DIR`, and
   `--dir` override. `FRIENDSNET_MASTER_KEY` can override the provider master key
@@ -58,7 +60,16 @@ make dist-lighthouse  # offline lighthouse bundles under dist/ (cleans stale lig
   warns when Nebula is missing.
   Provider/lighthouse init may print agent commands but must never install,
   enable, or run them.
-- Provider has no device listener: only the loopback admin listener is bound. Hosts use a lighthouse transfer endpoint; the provider connects outbound to lighthouses and publishes provider-signed, host-encrypted state.
+- Provider has no device listener: only the configured admin listener is bound.
+  It serves HTTPS by default with an auto-generated self-signed certificate
+  stored in `provider.db` (private key encrypted with the master key);
+  `admin_tls: false` is limited to loopback binds or non-loopback binds with an
+  `https://` `admin_public_url`, and `admin_public_url` must always be an
+  `https://` origin.
+  Effective HTTPS sets `Secure` session cookies, HSTS, and origin checks against
+  the configured origin; loopback plaintext does not. Hosts use a lighthouse
+  transfer endpoint; the provider connects outbound to lighthouses and publishes
+  provider-signed, host-encrypted state.
 - Lighthouse must keep its admin listener loopback-only; public listeners are the claim/tunnel port, transfer TCP range, and Nebula UDP port. The transfer port serves host state and relays opaque invitation acceptance; it does not forward provider TLS.
 
 ## Schema, API, and docs changes

@@ -186,4 +186,18 @@ var migrations = []db.Migration{
 			`ALTER TABLE lighthouses DROP COLUMN instance_id`,
 		},
 	},
+	{
+		Version: 5,
+		Name:    "admin_tls_certificate",
+		Up: []string{
+			`ALTER TABLE providers ADD COLUMN admin_tls_cert_pem TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE providers ADD COLUMN admin_tls_key_enc BLOB`,
+			`ALTER TABLE providers ADD COLUMN admin_tls_sans_json TEXT NOT NULL DEFAULT '[]'`,
+		},
+		Down: []string{
+			`ALTER TABLE providers DROP COLUMN admin_tls_sans_json`,
+			`ALTER TABLE providers DROP COLUMN admin_tls_key_enc`,
+			`ALTER TABLE providers DROP COLUMN admin_tls_cert_pem`,
+		},
+	},
 }

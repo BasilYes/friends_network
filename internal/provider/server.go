@@ -2,8 +2,10 @@ package provider
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"net"
 	"net/http"
@@ -13,13 +15,20 @@ import (
 	"github.com/basilyes/friends_network/internal/provider/admin"
 )
 
-// Server serves only the loopback administration UI and API. The provider has
-// no device-facing listener; hosts reach it only through a lighthouse relay.
+// Server serves the configured administration UI and API over HTTPS by
+// default. The provider has no device-facing listener; hosts reach it only
+// through a lighthouse relay.
 type Server struct {
 	svc *Service
 	lim *rateLimiter
 	mu  sync.Mutex
 	srv []*http.Server
+
+	// adminMu guards the prepared admin transport and certificate.
+	adminMu       sync.Mutex
+	adminPrepared bool
+	adminInfo     AdminTransportInfo
+	adminCert     *adminTLSCertificate
 
 	// pages holds the parsed console templates keyed by page name. Tests may
 	// replace entries to exercise rendering failures.
@@ -59,19 +68,89 @@ func NewServer(svc *Service) (*Server, error) {
 	}, nil
 }
 
-// AdminHandler builds the wrapped loopback console handler.
+// AdminHandler builds the wrapped administration console handler.
 func (s *Server) AdminHandler() http.Handler {
 	mux := http.NewServeMux()
 	s.adminRoutes(mux)
 	return s.secureHeaders(mux)
 }
 
+// AdminTransportInfo reports the validated admin listener transport and, when
+// HTTPS is enabled, the prepared certificate fingerprint and SAN set.
+type AdminTransportInfo struct {
+	Addr         string
+	HTTPS        bool
+	PublicOrigin string
+	Fingerprint  string
+	SANs         []string
+	Generated    bool
+	Regenerated  bool
+}
+
+// PrepareAdmin validates the admin transport and, when HTTPS is enabled,
+// loads or generates the stored self-signed admin certificate. Server.Run
+// calls it before starting listeners or background work; callers may call it
+// earlier to print startup details. It is idempotent.
+func (s *Server) PrepareAdmin(ctx context.Context) (AdminTransportInfo, error) {
+	s.adminMu.Lock()
+	defer s.adminMu.Unlock()
+	if s.adminPrepared {
+		return s.adminInfo, nil
+	}
+	transport, err := validateAdminTransport(s.svc.cfg)
+	if err != nil {
+		return AdminTransportInfo{}, err
+	}
+	info := AdminTransportInfo{Addr: s.svc.cfg.AdminAddr, HTTPS: transport.HTTPS, PublicOrigin: transport.PublicOrigin}
+	if transport.HTTPS {
+		now := time.Now()
+		if s.now != nil {
+			now = s.now()
+		}
+		cert, generated, regenerated, err := prepareAdminTLSCertificate(ctx, s.svc.cfg, s.svc.Provider().Name, s.svc.store, s.svc.master, now)
+		if err != nil {
+			return AdminTransportInfo{}, fmt.Errorf("prepare admin TLS certificate: %w", err)
+		}
+		s.adminCert = cert
+		info.Fingerprint = cert.Fingerprint
+		info.SANs = append([]string(nil), cert.SANs...)
+		info.Generated = generated
+		info.Regenerated = regenerated
+	}
+	s.adminInfo = info
+	s.adminPrepared = true
+	return info, nil
+}
+
+func (s *Server) preparedAdminCert() (*adminTLSCertificate, error) {
+	s.adminMu.Lock()
+	defer s.adminMu.Unlock()
+	if s.adminCert == nil {
+		return nil, errors.New("admin TLS certificate is not prepared")
+	}
+	return s.adminCert, nil
+}
+
 // Run serves until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
+	info, err := s.PrepareAdmin(ctx)
+	if err != nil {
+		return err
+	}
 	s.svc.tunnels.StartAll(ctx)
 	s.svc.startMaintenance(ctx)
 
 	adminSrv := &http.Server{Handler: s.AdminHandler(), ReadHeaderTimeout: 10 * time.Second}
+	if info.HTTPS {
+		cert, err := s.preparedAdminCert()
+		if err != nil {
+			return err
+		}
+		adminSrv.TLSConfig = &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{cert.TLSCert},
+		}
+	}
 	adminLn, err := net.Listen("tcp", s.svc.cfg.AdminAddr)
 	if err != nil {
 		return err
@@ -80,7 +159,11 @@ func (s *Server) Run(ctx context.Context) error {
 	s.srv = []*http.Server{adminSrv}
 	s.mu.Unlock()
 	errCh := make(chan error, 1)
-	go func() { errCh <- adminSrv.Serve(adminLn) }()
+	if info.HTTPS {
+		go func() { errCh <- adminSrv.ServeTLS(adminLn, "", "") }()
+	} else {
+		go func() { errCh <- adminSrv.Serve(adminLn) }()
+	}
 	select {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

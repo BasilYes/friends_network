@@ -94,6 +94,19 @@ func newStack(t *testing.T) *stack {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// This harness and its console walk are not about TLS; configure the
+	// explicit loopback plaintext opt-out so the existing HTTP client keeps
+	// exercising the console. Transport tests use their own provider setup.
+	cfgPath := provider.Layout(pdir).ConfigPath
+	pcfg, err := provider.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsOff := false
+	pcfg.AdminTLS = &tlsOff
+	if err := pcfg.Save(cfgPath); err != nil {
+		t.Fatal(err)
+	}
 	psvc, err := provider.Open(context.Background(), pdir)
 	if err != nil {
 		t.Fatal(err)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"io"
 	"os"
 	"path/filepath"
@@ -241,5 +242,73 @@ func TestLighthouseListShowsRegistrationAndInstanceIDs(t *testing.T) {
 	})
 	if !strings.Contains(out, "lh_local") || !strings.Contains(out, "instance=lh_instance") {
 		t.Fatalf("lighthouse listing does not show both identifiers:\n%s", out)
+	}
+}
+
+func TestPrintAdminEndpointHTTPS(t *testing.T) {
+	var out bytes.Buffer
+	printAdminEndpoint(&out, provider.AdminTransportInfo{
+		Addr:        "127.0.0.1:8444",
+		HTTPS:       true,
+		Fingerprint: "sha256:abc123",
+		SANs:        []string{"127.0.0.1", "localhost"},
+		Generated:   true,
+	})
+	got := out.String()
+	for _, want := range []string{
+		"admin  https://127.0.0.1:8444 (self-signed, sha256:abc123)",
+		"admin certificate SANs: 127.0.0.1, localhost",
+		"admin certificate generated (self-signed)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("https admin output missing %q:\n%s", want, got)
+		}
+	}
+
+	out.Reset()
+	printAdminEndpoint(&out, provider.AdminTransportInfo{
+		Addr:        "127.0.0.1:8444",
+		HTTPS:       true,
+		Fingerprint: "sha256:def456",
+		SANs:        []string{"localhost"},
+		Generated:   true,
+		Regenerated: true,
+	})
+	got = out.String()
+	if !strings.Contains(got, "admin certificate regenerated (self-signed)") {
+		t.Fatalf("regenerated output lacks regeneration message:\n%s", got)
+	}
+	if strings.Contains(got, "admin certificate generated (self-signed)") {
+		t.Fatalf("regenerated output printed the first-generation message:\n%s", got)
+	}
+}
+
+func TestPrintAdminEndpointPlainHTTPWarning(t *testing.T) {
+	var out bytes.Buffer
+	printAdminEndpoint(&out, provider.AdminTransportInfo{Addr: "127.0.0.1:8444", HTTPS: false})
+	got := out.String()
+	for _, want := range []string{
+		"admin  http://127.0.0.1:8444 (plain HTTP)",
+		"warning:",
+		"admin_public_url",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("plain HTTP admin output missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestInitHelpDescribesAdminListener(t *testing.T) {
+	var out, errOut bytes.Buffer
+	err := runInit([]string{"--help"}, strings.NewReader(""), &out, &errOut)
+	if !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("runInit --help error = %v, want flag.ErrHelp", err)
+	}
+	help := errOut.String()
+	if strings.Contains(help, "loopback admin address") {
+		t.Fatalf("init help still claims loopback-only admin address:\n%s", help)
+	}
+	if !strings.Contains(help, "admin listener address") {
+		t.Fatalf("init help lacks admin listener description:\n%s", help)
 	}
 }

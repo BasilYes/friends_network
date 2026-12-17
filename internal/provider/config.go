@@ -17,6 +17,15 @@ import (
 type Config struct {
 	ProviderName string `json:"provider_name"`
 	AdminAddr    string `json:"admin_addr"`
+	// AdminTLS enables HTTPS on the admin listener. An omitted value defaults
+	// to true so configurations written before admin_tls existed upgrade to
+	// HTTPS; explicit false serves plain HTTP subject to the plaintext boundary.
+	AdminTLS *bool `json:"admin_tls,omitempty"`
+	// AdminTLSHosts adds DNS names or IP literals to the admin certificate SANs.
+	AdminTLSHosts []string `json:"admin_tls_hosts,omitempty"`
+	// AdminPublicURL is the external https:// console origin when a TLS reverse
+	// proxy fronts the provider.
+	AdminPublicURL string `json:"admin_public_url,omitempty"`
 	// PublicName is used in TLS server names and display.
 	PublicName       string `json:"public_name,omitempty"`
 	CertLifetimeDays int    `json:"cert_lifetime_days,omitempty"`
@@ -51,16 +60,25 @@ func Exists(dir string) bool {
 	return err == nil
 }
 
-// DefaultConfig returns the default loopback-only provider configuration.
+// DefaultConfig returns the default provider configuration: a loopback admin
+// address served over HTTPS by default.
 func DefaultConfig(name string) Config {
+	adminTLS := true
 	return Config{
 		ProviderName:      name,
 		AdminAddr:         "127.0.0.1:8444",
+		AdminTLS:          &adminTLS,
 		CertLifetimeDays:  90,
 		CAExpiryDays:      365,
 		ExpiryWarnDays:    14,
 		StaleAfterSeconds: 7200,
 	}
+}
+
+// AdminHTTPS reports whether the admin listener uses HTTPS. An omitted
+// admin_tls key means HTTPS, preserving the secure default for legacy configs.
+func (c *Config) AdminHTTPS() bool {
+	return c.AdminTLS == nil || *c.AdminTLS
 }
 
 // LoadConfig loads the provider config file.

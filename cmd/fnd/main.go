@@ -130,7 +130,7 @@ func runInit(args []string, in io.Reader, out, errOut io.Writer) error {
 	dir := fs.String("dir", defDir, "provider directory")
 	name := fs.String("name", "friendsnet", "provider display name")
 	password := fs.String("password", "", "admin password (generated when empty)")
-	admin := fs.String("admin-addr", "127.0.0.1:8444", "loopback admin address")
+	admin := fs.String("admin-addr", "127.0.0.1:8444", "admin listener address (HTTPS by default; defaults to loopback)")
 	yes := fs.Bool("yes", false, "use flags and defaults without prompting")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -238,15 +238,35 @@ func cmdServe(args []string) error {
 		return err
 	}
 	defer svc.Close()
-	fmt.Printf("provider %s (%s)\n", svc.Provider().Name, svc.Provider().ID)
-	fmt.Printf("control-plane fingerprint %s\n", svc.Provider().ControlPlaneFingerprint)
-	fmt.Printf("admin  http://%s (loopback only)\n", svc.Config().AdminAddr)
-	fmt.Println("no device listener; hosts use lighthouse transfer endpoints")
 	srv, err := provider.NewServer(svc)
 	if err != nil {
 		return err
 	}
+	info, err := srv.PrepareAdmin(context.Background())
+	if err != nil {
+		return err
+	}
+	fmt.Printf("provider %s (%s)\n", svc.Provider().Name, svc.Provider().ID)
+	fmt.Printf("control-plane fingerprint %s\n", svc.Provider().ControlPlaneFingerprint)
+	printAdminEndpoint(os.Stdout, info)
+	fmt.Println("no device listener; hosts use lighthouse transfer endpoints")
 	return srv.Run(context.Background())
+}
+
+func printAdminEndpoint(out io.Writer, info provider.AdminTransportInfo) {
+	if info.HTTPS {
+		fmt.Fprintf(out, "admin  https://%s (self-signed, %s)\n", info.Addr, info.Fingerprint)
+		fmt.Fprintf(out, "admin certificate SANs: %s\n", strings.Join(info.SANs, ", "))
+		switch {
+		case info.Regenerated:
+			fmt.Fprintln(out, "admin certificate regenerated (self-signed)")
+		case info.Generated:
+			fmt.Fprintln(out, "admin certificate generated (self-signed)")
+		}
+		return
+	}
+	fmt.Fprintf(out, "admin  http://%s (plain HTTP)\n", info.Addr)
+	fmt.Fprintln(out, "warning: admin console is served over plain HTTP; restrict it to loopback or front it with an HTTPS reverse proxy and set admin_public_url")
 }
 
 func cmdNetwork(args []string) error {
