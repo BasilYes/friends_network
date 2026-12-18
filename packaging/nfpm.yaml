@@ -11,7 +11,10 @@ description: Federated Nebula mesh provider, agent and lighthouse
 contents:
   - src: dist/friendsnet-linux-${ARCH}/fnd
     dst: /usr/local/bin/fnd
+    expand: true
   - src: dist/friendsnet-linux-${ARCH}/fn
     dst: /usr/local/bin/fn
+    expand: true
   - src: dist/friendsnet-linux-${ARCH}/fnl
     dst: /usr/local/bin/fnl
+    expand: true
