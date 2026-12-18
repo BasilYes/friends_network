@@ -1,0 +1,108 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify tag matches VERSION
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          expected="v$(cat VERSION)"
+          if [ "$tag" != "$expected" ]; then
+            echo "Tag ${tag} does not match VERSION (${expected})" >&2
+            exit 1
+          fi
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Install nfpm
+        shell: bash
+        run: |
+          set -euo pipefail
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Run tests
+        run: go test ./...
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run smoke test
+        run: ./scripts/smoke.sh
+
+      - name: Build binary release bundles
+        run: make dist
+
+      - name: Build lighthouse bundles
+        run: make dist-lighthouse
+
+      - name: Build deb and rpm packages
+        run: make deb rpm
+
+      - name: Stage release assets and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          staging="$RUNNER_TEMP/release-assets"
+          rm -rf "$staging"
+          mkdir -p "$staging"
+          cp dist/friendsnet-linux-amd64.tar.gz \
+             dist/friendsnet-linux-arm64.tar.gz \
+             dist/friendsnet-lighthouse-linux-amd64.tar.gz \
+             dist/friendsnet-lighthouse-linux-arm64.tar.gz \
+             dist/friendsnet-linux-amd64.deb \
+             dist/friendsnet-linux-arm64.deb \
+             dist/friendsnet-linux-amd64.rpm \
+             dist/friendsnet-linux-arm64.rpm \
+             "$staging/"
+          (
+            cd "$staging"
+            sha256sum \
+              friendsnet-linux-amd64.tar.gz \
+              friendsnet-linux-arm64.tar.gz \
+              friendsnet-lighthouse-linux-amd64.tar.gz \
+              friendsnet-lighthouse-linux-arm64.tar.gz \
+              friendsnet-linux-amd64.deb \
+              friendsnet-linux-arm64.deb \
+              friendsnet-linux-amd64.rpm \
+              friendsnet-linux-arm64.rpm \
+              > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          echo "STAGING_DIR=$staging" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --title "$tag" --generate-notes --verify-tag
+          fi
+          gh release upload "$tag" "$STAGING_DIR"/* --clobber

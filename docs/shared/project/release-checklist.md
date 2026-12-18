@@ -1,5 +1,14 @@
 # Release checklist
 
+Releases are published by the `.github/workflows/release.yml` GitHub Actions
+workflow when a tag matching `v*` is pushed. The tag must equal
+`v$(cat VERSION)` (with `VERSION` at `3.0.2`, push `v3.0.2`); a mismatch fails
+before any build or publication, and non-`v*` tags are ignored. The workflow
+runs the release gates below, builds the artifacts, attaches a release-wide
+`SHA256SUMS` covering every other uploaded asset, and creates a non-draft GitHub
+Release named after the tag with generated release notes. Re-running the
+workflow for an existing tag replaces the release assets instead of failing.
+
 - [x] `go test ./...` passes.
 - [x] `go vet ./...` passes.
 - [x] `scripts/smoke.sh` completes against clean temporary directories.
@@ -66,6 +75,12 @@
       state across a restart.
 - [x] `scripts/smoke-lighthouse-image.sh` passes on a clean Docker host
       (`make test-lighthouse-image`).
+- [x] The tag-triggered GitHub release workflow enforces a `v*` tag equal to
+      `v$(cat VERSION)`, runs `go test ./...`, `go vet ./...`, and
+      `scripts/smoke.sh` before building, attaches the binary and lighthouse
+      tarballs plus the `.deb`/`.rpm` packages and a release-wide `SHA256SUMS`
+      covering every other uploaded file, publishes a non-draft release with
+      generated notes, and replaces assets on re-runs with `--clobber`.
 - [x] Known limitations are listed (Linux v1, no mobile, no subnet router/exit
       node, no HA provider, manual CA rotation only).
 

@@ -30,3 +30,27 @@ For a fresh deployment, read
 [docs/user/getting-started.md](docs/user/getting-started.md). The provider and
 lighthouse run as unprivileged systemd user services; the device agent remains a
 privileged system service.
+
+## Releases
+
+Releases are verified, built, and published by the GitHub Actions workflow in
+`.github/workflows/release.yml`. Tags must match `v*`, and the tag must equal
+`v$(cat VERSION)`; a mismatch fails before any build or publication, and
+non-`v*` tags do not trigger the workflow. For example, with `VERSION` set to
+`3.0.2`:
+
+```sh
+git tag v3.0.2
+git push origin v3.0.2
+```
+
+The workflow runs `go test ./...`, `go vet ./...`, and `scripts/smoke.sh` before
+building artifacts with `make dist`, `make dist-lighthouse`, and `make deb rpm`.
+It publishes a non-draft GitHub Release named after the tag with generated
+release notes and these assets: `friendsnet-linux-amd64.tar.gz`,
+`friendsnet-linux-arm64.tar.gz`, `friendsnet-lighthouse-linux-amd64.tar.gz`,
+`friendsnet-lighthouse-linux-arm64.tar.gz`, `friendsnet-linux-amd64.deb`,
+`friendsnet-linux-arm64.deb`, `friendsnet-linux-amd64.rpm`,
+`friendsnet-linux-arm64.rpm`, and a release-wide `SHA256SUMS` covering every
+other uploaded asset. Re-running the workflow for an existing tag replaces the
+release's assets instead of failing.
