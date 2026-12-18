@@ -91,3 +91,5 @@ make dist-lighthouse  # offline lighthouse bundles under dist/ (cleans stale lig
 ## OpenSpec
 
 This repo is OpenSpec-enabled. Use the OpenSpec skills under `.agents/skills/` via the `skill` tool for planning, implementation, verification, and archive work instead of hand-editing `openspec/` specs. `openspec list --json` is the source of truth for change status.
+
+When archiving a change, commit the archive/spec updates and then create a local git tag `v$(cat VERSION)` on the archive commit; do not push the tag. If the tag already exists, report it and do not overwrite it.
