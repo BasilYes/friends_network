@@ -57,7 +57,7 @@ sequenceDiagram
     H->>L: HostAuth purpose=enroll, valid published hash
     L->>L: No connected provider tunnel for this binding
     L-->>H: EnrollmentReply error unavailable
-    Note over H,L: Invite remains usable; retry later
+    Note over H,L: Invite remains usable#59; retry later
 ```
 
 Cached state keeps being served during the outage; only enrollment waits.

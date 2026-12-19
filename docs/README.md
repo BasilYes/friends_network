@@ -51,5 +51,5 @@ Four doors, one fact per page, links everywhere else.
   short plain-text lead-in.
 - Documentation describes the current state only. There is no changelog.
 - `docs/layout_test.go` enforces the index, call/process links, and relative
-  links. `docs/docs_test.go` parses the fixtures under
-  [examples/](examples/).
+  links. `docs/mermaid_test.go` validates every Mermaid sequence diagram.
+  `docs/docs_test.go` parses the fixtures under [examples/](examples/).

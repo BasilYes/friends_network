@@ -24,7 +24,7 @@ sequenceDiagram
     L->>L: Apply entries with the new bundle
     H->>L: Fetch newer state
     L-->>H: Membership with both CAs
-    H->>H: Apply bundle; future certificates use the successor
+    H->>H: Apply bundle#59; future certificates use the successor
 ```
 
 New and renewed host certificates are signed by the successor immediately. The
