@@ -28,7 +28,7 @@ instance per binding.
 
 - [setup.md](setup.md) — install, configure, run, firewall.
 - [state.md](state.md) — on-disk layout, bindings, Nebula material, cache.
-- [deploy-docker.md](deploy-docker.md) — the offline container bundle.
+- [deploy-docker.md](deploy-docker.md) — raw Lighthouse Docker image archives and compose/env fetched by the bootstrap script.
 - [calls/cli.md](calls/cli.md) — every `fnl` command.
 - [calls/admin-http.md](calls/admin-http.md) — the seven loopback admin routes.
 - [calls/claim.md](calls/claim.md) — provider claim admission.

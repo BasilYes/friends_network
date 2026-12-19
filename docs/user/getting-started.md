@@ -14,24 +14,55 @@ the detail.
 - **Device (`fn`)** — each Linux machine that joins. The only privileged
   component.
 
-## 2. Install the components
+## 2. Fetch and install the components
 
-Extract the release bundle and select the components you need:
+From a fresh dedicated directory, use the project's bootstrap script to
+download and verify the latest release files for the shape you need:
 
 ```bash
-tar xzf friendsnet-linux-amd64.tar.gz
-cd friendsnet-linux-amd64
+./get-friendsnet.sh systemd
+# or, on a Lighthouse Docker host:
+./get-friendsnet.sh lighthouse-docker
+```
+
+With no selection on a terminal the script shows a menu; off a terminal pass
+`systemd` or `lighthouse-docker`. It detects `amd64`/`arm64` from `uname -m`
+(override with `--arch amd64|arm64`), verifies release assets against the
+release-wide `SHA256SUMS`, stages the files flat in the current directory, and
+prints the next commands. The script itself never runs `install.sh`,
+`systemctl`, `sudo`, or `docker`.
+
+For the Systemd shape, the script stages `fnd`, `fn`, `fnl`, `install.sh`, and
+`systemd/` flat in the current directory. Select the components you need:
+
+```bash
 ./install.sh fnd fnl    # unprivileged user services, enabled but not started
 ./install.sh fn         # device agent, enabled and started; asks for sudo only for the system phase
 ```
 
 `install.sh` with no arguments on a terminal offers a component picker, and
-positional names or `--components` work in scripts. The bundle contains the
-binaries, the installer, and the systemd unit templates; no source checkout is
-required. Installation details are in
+positional names or `--components` work in scripts. Alternatively, extract the
+binary release bundle manually:
+
+```bash
+tar xzf friendsnet-linux-amd64.tar.gz
+cd friendsnet-linux-amd64
+./install.sh fnd fnl
+./install.sh fn
+```
+
+The binary bundle contains the binaries, the installer, and the systemd unit
+templates; no source checkout is required. Installation details are in
 [../units/fnd/setup.md](../units/fnd/setup.md),
 [../units/fnl/setup.md](../units/fnl/setup.md), and
 [../units/fn/setup.md](../units/fn/setup.md).
+
+For the Lighthouse Docker shape, the script stages the raw
+`friendsnet-lighthouse-linux-<arch>.tar` image archive, `compose.yml`, and
+`lighthouse.env.example` in the current directory. Continue with `docker load
+-i`, copy `lighthouse.env.example` to `.env`, edit `FNL_PUBLIC_HOST` and ports,
+then `docker compose up -d`; claim and health steps are in
+[../units/fnl/deploy-docker.md](../units/fnl/deploy-docker.md#first-run).
 
 ## 3. Initialize the provider
 

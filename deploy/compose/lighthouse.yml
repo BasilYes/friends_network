@@ -1,4 +1,4 @@
-# Production lighthouse service. Load the `latest` release image first
+# Production lighthouse service. Load the `latest` release image archive first
 # (`docker load -i friendsnet-lighthouse-linux-<arch>.tar`) or build it with
 # `make lighthouse-image`, then copy `lighthouse.env.example` to `.env` and
 # edit it before `docker compose up -d`.

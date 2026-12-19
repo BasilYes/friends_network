@@ -19,13 +19,14 @@ make test-e2e-docker # multi-container provider/lighthouse/device topology
 make test-e2e-nebula # real Nebula TUNs; two devices ping over the overlay
 make vet
 scripts/smoke.sh    # end-to-end CLI test; builds its own binaries/ports
+make test-bootstrap # get-friendsnet.sh regression test (stubbed network/tools)
 make dist           # linux/{amd64,arm64} bundles (binaries + install.sh + systemd templates) + SHA256SUMS under dist/ (cleans stale binary artifacts, keeps lighthouse ones)
-make dist-lighthouse  # offline lighthouse bundles under dist/ (cleans stale lighthouse artifacts, keeps binary ones)
+make dist-lighthouse  # raw per-architecture Lighthouse image archives under dist/ (cleans stale lighthouse artifacts, keeps binary ones)
 ```
 
 - Single package/test: `go test ./internal/provider -run TestGroupChangeReissuesCertificate -count=1`.
 - Docs/example contract test: `go test ./docs`.
-- Tests use `t.TempDir`, loopback ports, and stubbed agent commands; they do not need root, TUN devices, or systemd. `scripts/smoke.sh` requires `python3` (free-port selection and invite decoding) and also avoids real Nebula/systemd networking.
+- Tests use `t.TempDir`, loopback ports, and stubbed agent commands; they do not need root, TUN devices, or systemd. `scripts/smoke.sh` requires `python3` (free-port selection and invite decoding) and also avoids real Nebula/systemd networking. `scripts/test-get-friendsnet.sh` (also `make test-bootstrap`) uses temporary directories plus stubbed `curl`/`wget`/`uname` and side-effect tools, and verifies `get-friendsnet.sh` without touching the host.
 - `make test-e2e-docker` requires Docker Engine/Compose v2 and `python3`. It runs one container per simulated machine on a private bridge network, publishes no host ports, and never starts a friendsnet binary on the host. Use `KEEP_E2E_ROOT=1` to retain state and logs after a run.
 - `make test-e2e-nebula` additionally requires `/dev/net/tun` and containers with `NET_ADMIN`/`NET_RAW`. It runs real Nebula on two devices and pings over the overlay (IPv4 and IPv6), including across a provider outage. It also publishes no host ports.
 - There is no CI workflow, linter, or formatter config. Release gates are in `docs/release-checklist.md`; `make deb/rpm` requires `nfpm` to be installed separately.
@@ -85,7 +86,23 @@ make dist-lighthouse  # offline lighthouse bundles under dist/ (cleans stale lig
 
 ## Deployment notes
 
-- `make dist` outputs `dist/friendsnet-linux-<arch>/` directories and `dist/friendsnet-linux-<arch>.tar.gz` tarballs. `install.sh` resolves binaries and `systemd/*.service.in` templates relative to itself (`$SCRIPT_DIR`); the extracted bundle works without a source checkout. From the repository, use `SRC=bin ./deploy/install.sh ...` after `make build` (or `SRC=dist/friendsnet-linux-<arch>`).
+- `make dist` outputs `dist/friendsnet-linux-<arch>/` directories and
+  `dist/friendsnet-linux-<arch>.tar.gz` tarballs, writing `SHA256SUMS` for those
+  binary tarballs only. `install.sh` resolves binaries and
+  `systemd/*.service.in` templates relative to itself (`$SCRIPT_DIR`); the
+  extracted bundle works without a source checkout. From the repository, use
+  `SRC=bin ./deploy/install.sh ...` after `make build` (or
+  `SRC=dist/friendsnet-linux-<arch>`).
+- `make dist-lighthouse` produces raw per-architecture Docker image archives at
+  `dist/friendsnet-lighthouse-linux-<arch>.tar` (no `.tar.gz` wrapper bundles),
+  which the release workflow attaches directly and lists in its release-wide
+  `SHA256SUMS` alongside the binary tarballs and packages. The root
+  `get-friendsnet.sh` bootstrap script downloads and verifies the latest release
+  assets for `systemd` or `lighthouse-docker` into the current directory, fetches
+  compose/environment files from the release tag's repository source for the
+  Docker shape, prints startup instructions, and never invokes `install.sh`,
+  `systemctl`, `sudo`, or `docker`. Its regression test is
+  `scripts/test-get-friendsnet.sh` (`make test-bootstrap`).
 - Provider needs no inbound public port. A public lighthouse needs claim/tunnel TCP, the configured transfer TCP range, and Nebula UDP opened in the host firewall; systemd units are in `deploy/systemd/`.
 
 ## OpenSpec

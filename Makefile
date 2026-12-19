@@ -7,7 +7,7 @@ ARCHES := amd64 arm64
 IMAGE_NAME ?= friendsnet/fnl
 LIGHTHOUSE_ARCHES ?= $(ARCHES)
 
-.PHONY: all build test test-docker test-e2e-docker test-e2e-nebula test-installer vet dist clean install-check deb rpm \
+.PHONY: all build test test-docker test-e2e-docker test-e2e-nebula test-installer test-bootstrap vet dist clean install-check deb rpm \
 	lighthouse-image dist-lighthouse test-lighthouse-image
 
 all: build
@@ -39,13 +39,16 @@ test-e2e-nebula:
 test-installer:
 	./scripts/test-installer.sh
 
+test-bootstrap:
+	./scripts/test-get-friendsnet.sh
+
 vet:
 	go vet ./...
 
 # Replaces the stable binary-release artifacts in $(DIST), but leaves the
-# lighthouse image archives in $(DIST)/lighthouse and the
-# friendsnet-lighthouse-* bundles from `make dist-lighthouse` alone.
-# `make clean` still wipes $(DIST) completely.
+# lighthouse image archives in $(DIST)/lighthouse and the raw
+# friendsnet-lighthouse-linux-*.tar release archives from
+# `make dist-lighthouse` alone. `make clean` still wipes $(DIST) completely.
 dist:
 	@mkdir -p $(DIST)
 	@rm -rf $(DIST)/friendsnet-linux-*/ $(DIST)/friendsnet-linux-*.tar.gz
@@ -79,27 +82,18 @@ lighthouse-image:
 	done
 	@echo "lighthouse image archives in $(DIST)/lighthouse"
 
-# Offline bundle: image archive, compose file, environment example, guides, and
-# checksums, wrapped in a tarball per architecture. Replaces the stable
-# lighthouse bundles first; binary-release artifacts in $(DIST) are left alone.
+# Stable raw Docker image archives for release assets. Removes stale Lighthouse
+# bundle directories and archives, then copies each raw per-architecture image
+# archive to $(DIST)/friendsnet-lighthouse-linux-<arch>.tar. Binary-release
+# artifacts in $(DIST) are left alone.
 dist-lighthouse: lighthouse-image
 	@rm -rf $(DIST)/friendsnet-lighthouse-linux-*/
-	@rm -f $(DIST)/friendsnet-lighthouse-linux-*.tar.gz
+	@rm -f $(DIST)/friendsnet-lighthouse-linux-*.tar.gz $(DIST)/friendsnet-lighthouse-linux-*.tar
 	@for arch in $(LIGHTHOUSE_ARCHES); do \
 	  name=friendsnet-lighthouse-linux-$$arch; \
-	  dir=$(DIST)/$$name; \
-	  img=$$name.tar; \
-	  mkdir -p $$dir; \
-	  cp $(DIST)/lighthouse/$$img $$dir/$$img; \
-	  cp deploy/compose/lighthouse.yml $$dir/compose.yml; \
-	  cp deploy/compose/lighthouse.env.example $$dir/lighthouse.env.example; \
-	  sed -i "s|^FNL_IMAGE=.*|FNL_IMAGE=$(IMAGE_NAME):latest|" $$dir/lighthouse.env.example; \
-	  mkdir -p $$dir/docs; \
-	  (cd docs && find . -type f ! -name '*_test.go' -print | tar cf - -T -) | (cd $$dir/docs && tar xf -); \
-	  (cd $$dir && { echo $$img; echo compose.yml; echo lighthouse.env.example; find docs -type f; } | LC_ALL=C sort | xargs sha256sum > SHA256SUMS); \
-	  (cd $(DIST) && tar czf $$name.tar.gz $$name); \
+	  cp $(DIST)/lighthouse/$$name.tar $(DIST)/$$name.tar; \
 	done
-	@echo "lighthouse bundles in $(DIST)"
+	@echo "lighthouse raw image archives in $(DIST)"
 
 # Container smoke test; requires a Docker daemon.
 test-lighthouse-image:

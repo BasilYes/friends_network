@@ -1,21 +1,36 @@
 # Lighthouse container
 
-The release bundle runs the public lighthouse as one container. It embeds `fnl`
+The release image runs the public lighthouse as one container. It embeds `fnl`
 and the pinned official Nebula binary. On an empty state volume it renders
 `config.json` from the `FNL_*` environment, then `fnl serve` creates `state.json`
 once, logs how to mint a claim URL manually, and serves. One container can host
 several providers and networks. No source build, Docker socket, host networking,
 or TUN device is required.
 
-The bundle is produced per architecture by `make dist-lighthouse` and contains:
+`make dist-lighthouse` produces a raw per-architecture Docker image archive at
+`dist/friendsnet-lighthouse-linux-<arch>.tar` and publishes it directly as a
+release asset (there is no `.tar.gz` wrapper bundle). The loadable archive is
+tagged `friendsnet/fnl:latest`. The compose file and environment example are
+not release assets; they come from the release tag's repository source at
+`deploy/compose/lighthouse.yml` and `deploy/compose/lighthouse.env.example`.
 
-- `friendsnet-lighthouse-linux-<arch>.tar` — loadable image archive tagged
-  `friendsnet/fnl:latest`
-- `compose.yml` — the service definition
-- `lighthouse.env.example` — environment template with
-  `FNL_IMAGE=friendsnet/fnl:latest`
-- `docs/` — the complete documentation tree, including this page
-- `SHA256SUMS`
+From a dedicated directory on the host, run the project's bootstrap script to
+download and verify the raw image archive and fetch the matching compose and
+environment files for the resolved release tag:
+
+```bash
+./get-friendsnet.sh lighthouse-docker
+docker load -i friendsnet-lighthouse-linux-<arch>.tar
+cp lighthouse.env.example .env
+# edit .env to set FNL_PUBLIC_HOST and any ports, then:
+docker compose up -d
+```
+
+The bootstrap script verifies the image archive against the release-wide
+`SHA256SUMS`, stages `friendsnet-lighthouse-linux-<arch>.tar`, `compose.yml`,
+and `lighthouse.env.example` flat in the current directory, and prints the
+startup and health commands without running Docker itself. The archive loads
+directly with `docker load` and needs no source build or registry pull.
 
 ## Image contents
 
@@ -37,7 +52,7 @@ docker run --rm --entrypoint id     <image>
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `FNL_IMAGE` | `friendsnet/fnl:latest` | Image tag to run; the bundle template sets `friendsnet/fnl:latest`. |
+| `FNL_IMAGE` | `friendsnet/fnl:latest` | Image tag to run; the environment example sets `friendsnet/fnl:latest`. |
 | `FNL_PUBLIC_HOST` | — | Hostname or IP providers and devices use. Required on first start. |
 | `FNL_NAME` | `lighthouse` | Instance name shown by `fnl status`. |
 | `FNL_CLAIM_PORT` | `9443` | Claim/tunnel TCP port; host and container numbers are identical. |

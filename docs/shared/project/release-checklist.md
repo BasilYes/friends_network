@@ -2,7 +2,7 @@
 
 Releases are published by the `.github/workflows/release.yml` GitHub Actions
 workflow when a tag matching `v*` is pushed. The tag must equal
-`v$(cat VERSION)` (with `VERSION` at `3.0.2`, push `v3.0.2`); a mismatch fails
+`v$(cat VERSION)` (with `VERSION` at `3.1.0`, push `v3.1.0`); a mismatch fails
 before any build or publication, and non-`v*` tags are ignored. The workflow
 runs the release gates below, builds the artifacts, attaches a release-wide
 `SHA256SUMS` covering every other uploaded asset, and creates a non-draft GitHub
@@ -60,15 +60,15 @@ workflow for an existing tag replaces the release assets instead of failing.
       that version.
 - [x] The loaded image reports the pinned Nebula version with
       `nebula -version` and runs as UID/GID 10001 with `id`.
-- [x] `make dist-lighthouse` produces stable
-      `dist/friendsnet-lighthouse-linux-<arch>.tar.gz` bundles containing the
-      image archive, compose file, environment example, guides, and
-      `SHA256SUMS`; extraction and `sha256sum -c` pass.
+- [x] `make dist-lighthouse` produces stable raw
+      `dist/friendsnet-lighthouse-linux-<arch>.tar` Docker image archives (no
+      `.tar.gz` wrapper bundles) and no stale bundle directories; each archive
+      loads directly with `docker load` as `friendsnet/fnl:latest`.
 - [x] `make dist` replaces the stable binary-release directories and tarballs
-      but leaves `dist/lighthouse/` image archives and
-      `friendsnet-lighthouse-*` bundles untouched; `SHA256SUMS` covers only the
-      binary tarballs. Similarly, `make dist-lighthouse` replaces the stable
-      lighthouse image archives and bundles before rebuilding them.
+      but leaves `dist/lighthouse/` image archives and raw
+      `friendsnet-lighthouse-linux-*.tar` archives untouched; `SHA256SUMS`
+      covers only the binary tarballs. Similarly, `make dist-lighthouse`
+      replaces the stable raw lighthouse image archives before rebuilding them.
       `make clean` still wipes `dist/`.
 - [x] `docker compose config` accepts the shipped compose and environment
       example, and a fresh named volume starts, passes `fnl health`, and keeps
@@ -77,10 +77,18 @@ workflow for an existing tag replaces the release assets instead of failing.
       (`make test-lighthouse-image`).
 - [x] The tag-triggered GitHub release workflow enforces a `v*` tag equal to
       `v$(cat VERSION)`, runs `go test ./...`, `go vet ./...`, and
-      `scripts/smoke.sh` before building, attaches the binary and lighthouse
-      tarballs plus the `.deb`/`.rpm` packages and a release-wide `SHA256SUMS`
-      covering every other uploaded file, publishes a non-draft release with
-      generated notes, and replaces assets on re-runs with `--clobber`.
+      `scripts/smoke.sh` before building, attaches the binary tarballs, raw
+      Lighthouse image `.tar` archives, plus the `.deb`/`.rpm` packages and a
+      release-wide `SHA256SUMS` covering every other uploaded file, publishes a
+      non-draft release with generated notes, and replaces assets on re-runs
+      with `--clobber`.
+- [x] `get-friendsnet.sh` selects `systemd` or `lighthouse-docker` (interactive
+      menu on a terminal, non-interactive arguments otherwise), detects or
+      overrides `amd64`/`arm64`, verifies release assets against
+      `SHA256SUMS`, stages flat files for the selected shape, fetches compose
+      and environment files from the release tag's source, prints next steps,
+      and never invokes `install.sh`, `systemctl`, `sudo`, or `docker`;
+      `make test-bootstrap` passes.
 - [x] Known limitations are listed (Linux v1, no mobile, no subnet router/exit
       node, no HA provider, manual CA rotation only).
 

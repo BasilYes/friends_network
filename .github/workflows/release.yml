@@ -57,7 +57,7 @@ jobs:
       - name: Build binary release bundles
         run: make dist
 
-      - name: Build lighthouse bundles
+      - name: Build raw lighthouse image archives
         run: make dist-lighthouse
 
       - name: Build deb and rpm packages
@@ -72,8 +72,8 @@ jobs:
           mkdir -p "$staging"
           cp dist/friendsnet-linux-amd64.tar.gz \
              dist/friendsnet-linux-arm64.tar.gz \
-             dist/friendsnet-lighthouse-linux-amd64.tar.gz \
-             dist/friendsnet-lighthouse-linux-arm64.tar.gz \
+             dist/friendsnet-lighthouse-linux-amd64.tar \
+             dist/friendsnet-lighthouse-linux-arm64.tar \
              dist/friendsnet-linux-amd64.deb \
              dist/friendsnet-linux-arm64.deb \
              dist/friendsnet-linux-amd64.rpm \
@@ -84,8 +84,8 @@ jobs:
             sha256sum \
               friendsnet-linux-amd64.tar.gz \
               friendsnet-linux-arm64.tar.gz \
-              friendsnet-lighthouse-linux-amd64.tar.gz \
-              friendsnet-lighthouse-linux-arm64.tar.gz \
+              friendsnet-lighthouse-linux-amd64.tar \
+              friendsnet-lighthouse-linux-arm64.tar \
               friendsnet-linux-amd64.deb \
               friendsnet-linux-arm64.deb \
               friendsnet-linux-amd64.rpm \
