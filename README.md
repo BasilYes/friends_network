@@ -35,9 +35,19 @@ privileged system service.
 
 ## Bootstrap release files
 
-From a dedicated directory on a fresh host, run the project-root
+From a dedicated directory on a fresh host, download and run the project-root
 `get-friendsnet.sh` script to download and verify the latest GitHub release
 files for the installation shape you need:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/BasilYes/friends_network/refs/heads/main/get-friendsnet.sh | bash -s -- systemd
+# or, on a Lighthouse Docker host:
+curl -fsSL https://raw.githubusercontent.com/BasilYes/friends_network/refs/heads/main/get-friendsnet.sh | bash -s -- lighthouse-docker
+```
+
+When piping the script, pass the shape (`systemd` or `lighthouse-docker`) as
+shown; the interactive menu is only available when running the script
+directly on a terminal:
 
 ```sh
 ./get-friendsnet.sh systemd
